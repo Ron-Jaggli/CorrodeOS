@@ -2,7 +2,9 @@
 
 Verdigris runs Windows x86-64 programs on CorrodeOS. It is a Windows
 compatibility layer written for this kernel, not a port of one written for
-another. This document is the design; there is no code yet.
+another. This document is the design, written before the code and kept up
+to date as phases were built: see Phases for how far it has got, and
+[README.md](README.md) for what runs today.
 
 ## Why not Proton, or Wine as it is
 
@@ -429,6 +431,9 @@ future CorrodeOS GPU backend has to provide, natively:
 - Networking (CorrodeOS has none), sound, printers.
 
 ## Phases
+
+Built so far: phases 1, 2 and 4, and part of 3 (a TEB and PEB, but no
+threads, and exceptions end the program). Phases 5 and 6 are not started.
 
 1. **A PE loads.** `corrode-pe` with host tests, malformed and fuzzed
    files refused, never crashed on; `spawn_pe` from a boot module; a tiny

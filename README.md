@@ -138,7 +138,8 @@ Env knobs: `CPUS=n` for guest cores (default 4; `CPUS=1` for uniprocessor),
 `ENGINE=docker`, `NO_KVM=1` to force TCG, `NET=1` to give the
 container network access (off by default — there are no crates.io dependencies,
 so the build genuinely doesn't need it), `MACHINE=pc` for QEMU's older board
-with no PCI Express, `GPU=virtio` to give QEMU a virtio GPU instead of its
+with no PCI Express, `USB=1` to add QEMU's emulated xHCI controller with a USB keyboard and tablet,
+`GPU=virtio` to give QEMU a virtio GPU instead of its
 plain VGA (the compositor's frames then go through a ring 3 driver), and
 `QEMU_EXTRA='-device …'` to plug emulated devices in for one run.
 
@@ -390,6 +391,7 @@ user/            ring 3 programs, each an ELF file loaded as a Limine module
   rt/              the runtime: entry, syscalls, devices, println!, panics
   edu/             a driver for QEMU's teaching device
   ps2/             the keyboard and mouse driver
+  xhci/            a USB host controller driver: QEMU's emulated USB keyboard and tablet, under USB=1
   ui/              a window to draw rectangles and text in, and its events
   terminal/        a terminal: corrode-shell, a few commands of its own, line editing, history
   panel/           the menu bar: a launcher button, the app in front, the clock
@@ -890,8 +892,10 @@ Asked for a terminal, it loads the program and gives it the standard four
 capabilities, derived from its own -- so it can hand out only what it holds,
 and a program can start nothing it was not given a way to ask for.
 
-Known gaps: windows cannot be closed, resized or minimised, and a program
-cannot exit cleanly and give its window back. Eight surfaces in all, one of
+Known gaps at this point (windows can now be closed, resized and
+minimised, and a program that exits gives its window back: see PROGRESS.md):
+windows could not be closed, resized or minimised, and a program
+could not exit cleanly and give its window back. Eight surfaces in all, one of
 them the boot screen's painter. No window titles: the bar is a handle, not a
 label. Keys reach the focused window as key codes and characters, US layout.
 The terminal's commands are built in, because there is no filesystem to find
@@ -958,8 +962,9 @@ to hold them.
 
 Known gaps: keys go to the one typed line, because which window should get
 them is a window manager's decision and there is none yet. US layout only.
-No USB, so on most real laptops and desktops this is the firmware's PS/2
-emulation or nothing. The pointer has no acceleration, and the cursor and
+At this point there was no USB, so on most real laptops and desktops this
+would have been the firmware's PS/2 emulation or nothing. (An xHCI driver
+for QEMU's emulated USB keyboard and tablet came later: see PROGRESS.md, 72.) The pointer has no acceleration, and the cursor and
 line only exist on the boot screen.
 
 ### Devices
