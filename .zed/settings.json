@@ -1,0 +1,15 @@
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "check": {
+          // The default build target is x86_64-unknown-none, which has no std.
+          // The library crates only use std under cfg(test), so checking the
+          // test builds against that target fails with E0463. Tests run on the
+          // host target through `make test` instead.
+          "allTargets": false
+        }
+      }
+    }
+  }
+}
