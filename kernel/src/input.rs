@@ -702,6 +702,14 @@ fn frame_height(body: u32, bar: u32, translucent: bool, radius: u32) -> u32 {
     }
 }
 
+/// The corner radius of the desktop's cards -- a banner, the search field,
+/// Alt+Tab's panel, the permission prompt -- one step more than a window's,
+/// since they are smaller and rounder: the theme's `corner_radius` plus six,
+/// 18 by default. Before, they were 16, 18, 18 and 22.
+pub(crate) fn card_radius(theme: &Theme) -> u16 {
+    theme.radius as u16 + 6
+}
+
 /// A pane of the desktop's material at `rect`: glass, or a solid colour
 /// where the theme has glass off.
 pub(crate) fn pane(rect: Rect, radius: u16, theme: &Theme) -> Layer {

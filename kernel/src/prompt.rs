@@ -303,7 +303,7 @@ impl Prompt {
         let mut dim = Layer::solid(Rect::new(0, 0, screen.width, screen.height), Color::BLACK);
         dim.opacity = Animation::rest(Fx::from_int(150));
         add(scene, dim)?;
-        add(scene, crate::input::pane(card, 18, theme))?;
+        add(scene, crate::input::pane(card, crate::input::card_radius(theme), theme))?;
         let text = |scene: &mut Scene<N>, add: &mut dyn FnMut(&mut Scene<N>, Layer) -> Option<()>, t: Text, x: i32, y: i32, color: Color, opacity: i32| {
             let mut layer = Layer::mask(x, y, t.src, color);
             layer.width = Animation::rest(Fx::from_int(t.width as i32));

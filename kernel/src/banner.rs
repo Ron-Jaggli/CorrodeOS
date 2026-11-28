@@ -59,7 +59,7 @@ impl Banner {
             offsets.push(offset);
             Some(())
         };
-        add(scene, crate::input::pane(Rect::new(rest, TOP, WIDTH, HEIGHT), 18, theme), 0)?;
+        add(scene, crate::input::pane(Rect::new(rest, TOP, WIDTH, HEIGHT), crate::input::card_radius(theme), theme), 0)?;
         let mut text_x = PAD;
         if let Some((tile, glyph, color)) = content.icon {
             // Scaled masks there are not, so the icon is as big as the

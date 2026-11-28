@@ -132,7 +132,7 @@ impl Spotlight {
     ) -> Option<Self> {
         dock?;
         let x = (scene.screen().width as i32 - WIDTH as i32) / 2;
-        let pane = crate::input::pane(Rect::new(x, TOP, WIDTH, FIELD), 16, theme);
+        let pane = crate::input::pane(Rect::new(x, TOP, WIDTH, FIELD), crate::input::card_radius(theme), theme);
         let pane = scene.add(pane)?;
         let mut others = Vec::new();
         if renderer.upload_mask(GLASS_SRC, &magnifier()).is_ok() {

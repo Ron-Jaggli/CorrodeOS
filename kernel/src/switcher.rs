@@ -91,7 +91,7 @@ impl Switcher {
         let y = (screen.height as i32 - height as i32) / 2;
         let mut layers = Vec::new();
 
-        let pane = crate::input::pane(Rect::new(x, y, width, height), 22, theme);
+        let pane = crate::input::pane(Rect::new(x, y, width, height), crate::input::card_radius(theme), theme);
         layers.push(scene.add(pane)?);
 
         let (left, top) = (x + PAD as i32, y + PAD as i32);
