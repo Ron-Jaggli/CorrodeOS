@@ -4,7 +4,9 @@
 [![Language: Rust](https://img.shields.io/badge/language-Rust-orange)](rust-toolchain.toml)
 [![Platform: x86_64, QEMU only](https://img.shields.io/badge/platform-x86__64%20(QEMU%20only)-lightgrey)](#quick-start)
 
-![CorrodeOS desktop in QEMU: the terminal asks for a capability with `grant ps`, a prompt only the kernel can draw waits for a click on Allow, then `ps` and a Windows program run.](docs/img/demo.gif)
+![CorrodeOS in QEMU, five real screenshots: the desktop, the terminal, the kernel's permission prompt for `grant ps` waiting on a click on Allow, the task list `ps` then prints, and a Windows C program, hello.exe, running under Verdigris.](docs/img/demo.gif)
+
+*Real frames from QEMU, captured by `./corrode demo-capture` and assembled by `scripts/demo-gif.sh`. The prompt is drawn by the kernel, and only a click on Allow grants `ps`.*
 
 > **Status: QEMU only. Not for real hardware.** CorrodeOS has only ever booted
 > in QEMU and has no storage drivers. Don't flash it to a USB stick or

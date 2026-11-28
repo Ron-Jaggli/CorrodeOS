@@ -1,5 +1,10 @@
 # Social preview image (1280 x 640)
 
+The image is [`docs/img/social-preview.png`](../img/social-preview.png): a real
+frame of the kernel's permission prompt from `./corrode demo-capture`, with
+three lines of text added along the bottom. Upload it by hand under Settings,
+General, Social preview. The notes below are the spec it was made to.
+
 Upload under Settings, General, Social preview. GitHub asks for at least
 640 x 320 and recommends 1280 x 640, under 1 MB, PNG or JPG. Keep the
 important content 40 px inside every edge, since some sites crop.
