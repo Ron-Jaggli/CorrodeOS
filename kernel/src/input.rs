@@ -1547,9 +1547,17 @@ impl Desk {
                 layer.x = Animation::rest(Fx::from_int(x));
                 layer.y = Animation::rest(Fx::from_int(y));
                 if chrome && rise > 0 {
-                    layer.opacity =
-                        Animation::ease(now, rise, Fx::ZERO, Fx::from_int(255), Ease::Out);
                     use corrode_render::scene::Content;
+                    // The body is there in the first part of the zoom: the
+                    // frame reaches a little under it (`frame_height`), and
+                    // a body still fading would show that edge through it
+                    // as a line under the title bar.
+                    let fade = match layer.content {
+                        Content::Surface { .. } => (rise * 2 / 5).max(1),
+                        _ => rise,
+                    };
+                    layer.opacity =
+                        Animation::ease(now, fade, Fx::ZERO, Fx::from_int(255), Ease::Out);
                     let grows = !matches!(layer.content, Content::Mask { .. } | Content::ScaledMask { .. });
                     if let Content::Surface { stretch, .. } = &mut layer.content {
                         *stretch = true;
