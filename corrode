@@ -4,6 +4,7 @@
 # container whose sole mount is this project directory.
 #
 #   ./corrode iso          build the bootable ISO
+#   ./corrode try          the easy way: build, boot, and open a VNC viewer on the desktop
 #   ./corrode run          build and boot it in QEMU (Ctrl-A X to quit)
 #   ./corrode boot-test    boot headless, capture serial to build/serial.log
 #   ./corrode check        cargo check
@@ -39,6 +40,37 @@ fi
 
 CMD="${1:-}"
 VNC_PORT="${VNC_PORT:-5900}"
+
+# ./corrode try: the shortest way to see it. Builds the build image if it is
+# missing (once; pulling the Rust base image needs the network), builds the ISO,
+# boots it with run-gui and opens a VNC viewer on it if one is installed. It
+# only runs the commands you would run by hand: `podman build`, then run-gui.
+# VNC_VIEWER="cmd" names another viewer; it is given host:display as its argument.
+if [ "$CMD" = "try" ]; then
+    if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
+        echo "corrode: building the build image '$IMAGE' (once; needs the network to pull Rust)" >&2
+        "$ENGINE" build -t "$IMAGE" "$PROJECT_DIR/docker/"
+    fi
+    viewer="${VNC_VIEWER:-}"
+    if [ -z "$viewer" ] && command -v vncviewer >/dev/null 2>&1; then viewer=vncviewer; fi
+    "${BASH_SOURCE[0]}" run-gui &
+    qemu_job=$!
+    trap 'kill "$qemu_job" 2>/dev/null || true' EXIT INT TERM
+    if [ -z "$viewer" ]; then
+        echo "corrode: no VNC viewer found. Connect one to 127.0.0.1:${VNC_PORT} once it says it is listening" >&2
+        echo "         (or set VNC_VIEWER=...). Ctrl-C here to stop." >&2
+        wait "$qemu_job"
+        exit
+    fi
+    echo "corrode: waiting for the desktop to boot (the first build takes a few minutes)..." >&2
+    until (exec 3<>"/dev/tcp/127.0.0.1/${VNC_PORT}") 2>/dev/null; do
+        kill -0 "$qemu_job" 2>/dev/null || { echo "corrode: run-gui stopped before it came up" >&2; exit 1; }
+        sleep 2
+    done
+    # shellcheck disable=SC2086
+    $viewer "127.0.0.1:$((VNC_PORT - 5900))" || true
+    exit 0
+fi
 
 # Build knobs the Makefile reads. Forwarded explicitly rather than by exporting
 # the whole environment, so what reaches the build is a short list you can see.

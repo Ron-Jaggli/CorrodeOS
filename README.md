@@ -46,6 +46,19 @@ You need **podman** (or Docker, with `ENGINE=docker`). Everything builds and
 runs inside a container whose only host mount is this directory. `/dev/kvm`
 is used if present; without it set `NO_KVM=1`.
 
+**The easy way:**
+
+```sh
+./corrode try
+```
+
+That builds the build image if it is missing (the first time needs the network to
+pull the Rust base image), builds the ISO, boots it, and opens a VNC viewer on
+the desktop if `vncviewer` is installed. Otherwise it tells you to connect one
+to `127.0.0.1:5900`. Close the viewer, or press Ctrl-C, to stop.
+
+**Step by step**, if you want to see each command:
+
 ```sh
 podman build -t corrode-dev docker/   # once; pulls the Rust base image
 ./corrode iso                         # build the bootable ISO
