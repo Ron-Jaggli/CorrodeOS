@@ -22,10 +22,9 @@ HEAD before any recent change.
 - No behaviour change: `./corrode screenshot` and `./corrode perf-test` give
   the same picture and similar frame times.
 
-**Hint:** group the arguments that travel together (destination, source and
-scissor are rectangles; `alpha`, `translucent` and `radius` describe how to
-blend) into a small struct, or whatever fits how `Command::Image` already
-carries them.
+**Hint:** group the arguments that describe how to blend (`alpha`,
+`translucent`, `radius`) into a small struct, or whatever fits how
+`Command::Image` already carries them.
 
 ---
 
@@ -57,22 +56,21 @@ This is the largest of the three. Open the issue as a design discussion first;
 
 ## 3. Write files from the terminal
 
-**Where:** `user/terminal`, `shell/`, `user/virtio-blk`, `vault/`, the kernel's
-file service.
+**Where:** `user/terminal`, `shell/`, `user/virtio-blk`, `vault/`.
 
 The files the terminal and Files see are read-only. With the vault they live
 encrypted on the disk, sealed whole by `vault-disk`; changes made while running
 are not written back (README, "Your files, encrypted: the vault", "Not covered
-yet"). `./corrode` has no `>` redirection to a file, and Verdigris programs
-cannot write files either.
+yet"). Verdigris programs cannot write files either (`verdigris/README.md`,
+"Not yet").
 
 **Done when** (a first step is enough)
 - A short design in the issue: which capability lets a task write, to which
   files, and how a write reaches the disk without leaving the vault's
   guarantees (a changed byte opens nothing; the header naming the current copy
   is written last).
-- A host-tested piece first: the shell's redirection parsing in `shell/`, or
-  the vault's write path in `vault/`.
+- A host-tested piece first, for example the vault's write path in `vault/`
+  or the shell's command parsing in `shell/`.
 - `./corrode vault-test` and `./corrode rekey-test` still pass.
 
 **Not in scope:** real storage drivers. The only disk is QEMU's virtio disk.
