@@ -4013,3 +4013,30 @@ Task 10 was added at 2026-11-22T05:05-06:00, the wrap-up moving to 11:
 with 9 in, every `win` loses three tasks' memory for good (nothing a task
 had was ever given back, since tasks were only made at boot), so a long
 session would run out. 9.5 hours were left.
+
+## Motion loop state
+
+Branch `motion`, off `main` (a973e7d). Started 2026-11-28T16:24:14-06:00.
+Wrap-up (stop starting work) 21:04:14-06:00. Stop 21:24:14-06:00. One task a
+pass: build, `./corrode test`, the boot tests that touch it, commit, tick,
+`date -Iseconds`. Stuck for ~40 minutes: revert to the last commit that
+booted, note it under Open, move on. Nothing is pushed; no PR is opened.
+
+The rule every commit follows (README, Design rules): "Nothing ticks on the
+frame path. Motion is a formula sampled by whoever paints, not a service that
+steps it. A frame that changes nothing writes nothing, and a screen where
+nothing moves wakes nobody."
+
+1. [ ] Audit of every desktop motion and the baseline `perf-test`
+2. [ ] The motion table (`render::motion`), parsed from desktop.conf, host tests against floating-point references
+3. [ ] Windows: open, close, minimise/restore toward the dock icon, focus change
+4. [ ] Dock: bounce as a kick, magnify, running dots
+5. [ ] Menus, popovers, banners
+6. [ ] Alt+Tab, Alt+Space, the lock screen, the permission prompt
+7. [ ] Polish: menu bar, dock, window chrome, prompt, lock screen, About
+8. [ ] Before/after captures (`screenshot`, `demo-capture`) and the GIF
+9. [ ] PROGRESS.md section and README
+10. [ ] Final full suite, report
+
+Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
+see the Audit in the numbered section when written.
