@@ -176,6 +176,7 @@ typo cannot break the desktop. The file explains every key; in short:
 | `magnify` | `on` `off`, or `100`-`200` | How big a dock icon grows under the pointer, in percent; `on` is 140 |
 | `shadows` | `on` `off` | Window shadows |
 | `animation_speed` | percent, `0` for none | Every animation's pace |
+| `motion.NAME` | `spring RESPONSE_MS DAMPING_PERCENT`, `ease MS CURVE`, or `instant` | One named motion's parameters (`motion.window_open`, `motion.banner_out`, ... the table is `render/src/motion.rs`); `CURVE` is `linear` `smooth` `in` `out` `inout` `standard`. A line that does not parse is skipped |
 | `timezone` | `UTC`, `+5`, `-8`, `+05:30` | The menu bar clock's offset from the machine's (UTC) clock |
 | `clock` | `24h` `12h` | The menu bar clock's hours |
 | `passcode` | 4 to 32 printable characters (letters, digits, symbols; no space, no `#`), or the hash `./corrode passcode-hash` writes | The lock screen (Alt+L) asks for it. Only the desktop checks it; three wrong tries in a row and it waits 30 s. `./corrode passcode-hash` rewrites one in the clear as a salted PBKDF2 hash, so the ISO no longer shows it. A few digits are easy to guess offline and keep a passer-by out, not a thief; a long one with letters is what holds up when someone has the files. With a vault (below) the vault's passcode is the lock screen's |
@@ -291,6 +292,7 @@ kernel/          the privileged kernel
   src/input.rs     keyboard and mouse events, and the window manager
   src/windows.rs   windows: a surface to draw in and a queue of events
   src/dock.rs      the dock: icons, the bounce, the running dots, labels
+  src/look.rs      the theme, and the table of motions desktop.conf may change
   src/switcher.rs  Alt+Tab's panel of windows
   src/spotlight.rs Alt+Space: search for apps and files
   src/banner.rs    a notification on screen

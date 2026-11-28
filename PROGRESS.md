@@ -3824,6 +3824,71 @@ own slot (`app::GRANTED_*`, 12 to 15), never with GRANT.
 - **Open:** `./corrode clippy` fails on `render/src/software.rs:456` (too
   many arguments), as it does on HEAD without these changes.
 
+## 102. Motion: one table of named motions; the desktop's windows, dock, banners and panels on it
+
+Branch `motion`. Rule followed throughout (README, Design rules): "Nothing
+ticks on the frame path. Motion is a formula sampled by whoever paints, not a
+service that steps it. A frame that changes nothing writes nothing, and a
+screen where nothing moves wakes nobody."
+
+**Audit (on main, before).** All were already formulas (`Animation` springs or
+eases); nothing stepped. They differed in being scattered constants: window
+open = ease-out 250 ms zoom from 90% (input.rs:1560-1590); close = 180 ms
+opacity fade only (2070); minimise = ease-in 280 ms drop + fade (2607);
+restore = ease + SMOOTH spring (2639); move/zoom/snap = SNAPPY spring
+(2571), snap outline = spring + 160 ms fade (2782-2806), but zoom/snap popped
+the window's size; dock magnify = SNAPPY (dock.rs:472-495), label 120 ms ease
+(505), bounce = spring placed *at the top* then falling (607), running dot
+instant (652); banner in = SMOOTH spring, out = 280 ms ease-in from rest
+(banner.rs:91,122); Alt+Tab = pane fade only + SNAPPY highlight
+(switcher.rs:97,178); Alt+Space = pane fade only, instant close
+(spotlight.rs:139); permission prompt = instant in and out (prompt.rs:304);
+popover/lock = 250 ms fade (+ 10 px spring for popovers); focus change instant.
+Boot-screen block/veil, welcome text and wallpaper fade (main.rs:4510-5144)
+are formulas already and are boot theatre, not the desktop: left as they are.
+
+**Built.** `render/src/motion.rs`: `Motion` (Instant / Spring{response, damping%}
+/ Ease{ms, curve}), `Name` (30 rows), `DEFAULTS`, `Motions::parse`; tuned from
+desktop.conf with `motion.NAME = ...`; held by kernel/src/look.rs; speed
+scaling in `Motion::scaled`. Everything played goes through `Motion::play`,
+`retarget` (spring: velocity carries) or `kick` (a spring started at rest with a
+speed: the dock jump). New: close shrinks to 92% about its middle (mirrors
+open); minimise shrinks toward its dock icon, restore grows from it (springs,
+so a restore mid-minimise bends); zoom/snap growth on a spring; banner
+overshoots and leaves on a re-aimed spring; popovers, lock, Alt+Tab, search and
+the prompt fade/rise in and out (`appear`/`put_away`, layers and atlas slots
+held to the formula's own `end_ns`); focus eases; dot fades; menu-bar button
+and card radii (corner_radius + 6) and lock-screen button contrast polished.
+
+**Curves** (percent of travel, from `curves_for_the_record`, ms 0/40/80/120/160/200/240/280/320/360/400):
+window open before ease 250: 0 40.7 68.6 85.9 95.3 99.2 100; now spring 300/72:
+0 23.1 59.6 86.1 99.4 103.6 103.5 102.1 100.9 100.2 100 (ends 375 ms: slower
+to end, same at 120 ms, 3.6% overshoot). Banner out before ease-in: 0 0.3 2.3
+7.9 18.7 36.4 63 100; now spring 240/100: 0 28.2 61.9 82.1 92.1 96.7 98.6 99.5 100.
+
+**Checked.** Host: every row vs an RK4 / closed-form float reference (0.01 px),
+honest `end_ns`, 5% by 300 ms, kick height, parse, retarget, speed scaling.
+Boot tests run after the passes: zoom, fade, minimize, snap, resize, tile,
+dock, magnify, dock-menu, magnify-setting, dock-windows, notify, grow, control,
+history, menu, lock, passcode, switcher, search, prompt, show-desktop,
+title, shortcut -- all PASS. Real frames: scripts/motion-capture.sh and
+motion-compare.sh (docs/motion/*.gif: left before, right after); the
+interrupt scenario shows a minimise reversed by a restore turning round.
+Perf (`perf-test`, draw avg per drag frame, Regular/Clear/Off, two drag
+segments each): before 3.4+6.3 / 2.4+5.3 / 1.8+4.5 ms; after 5.0+3.8 /
+2.2+5.2 / 4.1+1.8 ms -- means 3.9 vs 3.7 ms, within the run-to-run noise.
+Idle phases paint the same 3-4 frames per 2.9 s as before (not from motion).
+
+**Choice:** `demo-capture` / demo-gif.sh do not exist here; own scripts instead.
+fade-test sets `motion.window_close = instant` (its fixed strip). Shrinking and
+edge-drag resizes stay immediate. Windows open at response 300 (was 340) to stay
+close to the old 250 ms feel.
+**Open:** the permission prompt's look was not captured (no prompt appeared in
+my capture runs); not rerun after the last two small edits: the full
+`./corrode test` and boot suite (kernel32/win/vault/usb tests untouched);
+some captured frames look torn (probably screendump vs present, unproven);
+no real hardware, only QEMU; no claim about perceived smoothness.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
@@ -4033,9 +4098,9 @@ nothing moves wakes nobody."
 4. [x] Dock: bounce as a kick, magnify, running dots
 5. [x] Menus, popovers, banners
 6. [x] Alt+Tab, Alt+Space, the lock screen, the permission prompt
-7. [ ] Polish: menu bar, dock, window chrome, prompt, lock screen, About
-8. [ ] Before/after captures (`screenshot`, `demo-capture`) and the GIF
-9. [ ] PROGRESS.md section and README
+7. [x] Polish: menu bar, dock, window chrome, prompt, lock screen, About
+8. [x] Before/after captures (`screenshot`, `demo-capture`) and the GIF
+9. [x] PROGRESS.md section and README
 10. [ ] Final full suite, report
 
 Done so far (each its own commit; ran `./corrode test` and `iso` each time):

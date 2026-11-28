@@ -7,7 +7,7 @@
 //! formula when it is given a start time, where it is and where it is going.
 //! Changing how the desktop moves is changing a row, never the code that
 //! plays it, and `desktop.conf` can change the row (`motion.window_open =
-//! spring 340 72`).
+//! spring 300 72`).
 //!
 //! Nothing here steps anything. A [`Motion`] is plain data; what it builds is
 //! an [`Animation`], sampled by whoever paints.
@@ -330,7 +330,7 @@ pub const fn bounce_velocity(height: i32) -> Velocity {
 pub const DEFAULTS: [Motion; Name::ALL.len()] = [
     // WindowOpen: arrives, so a little overshoot (3.8% of an 8% travel: a
     // couple of pixels) and settles in about 0.3 s.
-    Motion::spring(340, 72),
+    Motion::spring(300, 72),
     // WindowFade: opacity is a short ease, finished before the zoom is.
     Motion::ease(140, Ease::Out),
     // WindowClose: leaves, so no overshoot; critically damped, which also
@@ -732,6 +732,35 @@ mod tests {
             assert_eq!(table.get(name), DEFAULTS[name.index()], "{name:?}");
         }
         assert_eq!(Motions::parse(""), Motions::DEFAULT);
+    }
+
+    /// The curves, for the record (`cargo test -p corrode-render curves --
+    /// --ignored --nocapture`): progress in percent of the travel at each
+    /// 40 ms, for what each motion replaced and for its row now.
+    #[test]
+    #[ignore]
+    fn curves_for_the_record() {
+        let rows: [(&str, Motion); 6] = [
+            ("window open  before: ease 250 out", Motion::ease(250, Ease::Out)),
+            ("window open  now   : spring 300/72", Motions::DEFAULT.get(Name::WindowOpen)),
+            ("banner in    before: spring smooth 500ms/100", Motion::spring(500, 100)),
+            ("banner in    now   : spring 380/75", Motions::DEFAULT.get(Name::BannerIn)),
+            ("banner out   before: ease 280 in", Motion::ease(280, Ease::In)),
+            ("banner out   now   : spring 240/100", Motions::DEFAULT.get(Name::BannerOut)),
+        ];
+        print!("{:42}", "ms");
+        for ms in (0..=480).step_by(40) {
+            print!("{ms:>6}");
+        }
+        println!("   end");
+        for (label, motion) in rows {
+            let animation = motion.play(0, fx(0.0), fx(100.0));
+            print!("{label:42}");
+            for ms in (0..=480).step_by(40) {
+                print!("{:>6.1}", real(animation.sample(ns(ms as f64 / 1000.0)).value));
+            }
+            println!("{:>6}ms", animation.end_ns() / 1_000_000);
+        }
     }
 
     #[test]
