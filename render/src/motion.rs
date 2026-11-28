@@ -189,11 +189,21 @@ pub enum Name {
     SnapPreview,
     /// The opacity of the snap outline arriving.
     SnapPreviewFade,
+    /// A dock icon jumping because it started something: a spring kicked
+    /// off the floor, going up.
+    DockBounce,
+    /// A dock icon growing or lifting under the pointer, the others making
+    /// room.
+    DockMagnify,
+    /// The name over a dock icon coming and going.
+    DockLabel,
+    /// The dot under a running program's icon lighting or going out.
+    DockDot,
 }
 
 impl Name {
     /// Every one, in the order the table holds them.
-    pub const ALL: [Name; 10] = [
+    pub const ALL: [Name; 14] = [
         Name::WindowOpen,
         Name::WindowFade,
         Name::WindowClose,
@@ -204,6 +214,10 @@ impl Name {
         Name::WindowMove,
         Name::SnapPreview,
         Name::SnapPreviewFade,
+        Name::DockBounce,
+        Name::DockMagnify,
+        Name::DockLabel,
+        Name::DockDot,
     ];
 
     /// The key `desktop.conf` uses, after `motion.`.
@@ -219,6 +233,10 @@ impl Name {
             Name::WindowMove => "window_move",
             Name::SnapPreview => "snap_preview",
             Name::SnapPreviewFade => "snap_preview_fade",
+            Name::DockBounce => "dock_bounce",
+            Name::DockMagnify => "dock_magnify",
+            Name::DockLabel => "dock_label",
+            Name::DockDot => "dock_dot",
         }
     }
 
@@ -234,6 +252,17 @@ impl Name {
 /// How far a window starts shrunk when it opens, and ends shrunk when it
 /// closes: percent of its size.
 pub const WINDOW_ZOOM: i32 = 92;
+
+/// How hard a dock icon is kicked to jump `height` pixels: units per second
+/// per unit of height, for the `DockBounce` row at its default. The jump's
+/// peak is checked against it in the tests, and `desktop.conf` changing the
+/// row changes how high that comes out, which is the point of tuning it.
+pub const BOUNCE_KICK: i32 = 29;
+
+/// The kick that sends a dock icon up `height` pixels.
+pub const fn bounce_velocity(height: i32) -> Velocity {
+    Velocity::per_second(-height * BOUNCE_KICK)
+}
 
 /// The table. One row a motion, and the reason for it.
 pub const DEFAULTS: [Motion; Name::ALL.len()] = [
@@ -261,6 +290,16 @@ pub const DEFAULTS: [Motion; Name::ALL.len()] = [
     Motion::spring(250, 100),
     // SnapPreviewFade: the outline comes up as it grows out of the pointer.
     Motion::ease(160, Ease::Out),
+    // DockBounce: lively, well under-damped so it is seen to come back; the
+    // jump is a kick, [`bounce_velocity`], so the icon never teleports.
+    Motion::spring(360, 40),
+    // DockMagnify: follows a pointer sweeping the dock, so quick and with no
+    // overshoot: icons swinging past their size would shimmer.
+    Motion::spring(230, 100),
+    // DockLabel: the name is up a moment after the pointer arrives.
+    Motion::ease(120, Ease::Out),
+    // DockDot: a dot lights or goes out without a flash.
+    Motion::ease(180, Ease::Out),
 ];
 
 /// The table, with whatever `desktop.conf` changed.
@@ -449,6 +488,10 @@ mod tests {
             let before = animation.sample(end.saturating_sub(1_000_000));
             assert!((real(before.value) - 100.0).abs() < 2.0, "{name:?} not at rest before its end");
 
+            // A bounce is there to be seen ringing; it answers no input.
+            if name == Name::DockBounce {
+                continue;
+            }
             // Within 5% of its travel by 300 ms (an arriving spring may still
             // be on the far side of it) and within 1% by 450 ms.
             let at = animation.sample(ns(0.3));
@@ -478,6 +521,42 @@ mod tests {
         assert_eq!(animation.sample(animation.end_ns()).value, fx(500.0));
         // Starts at the floor: no teleport.
         assert_eq!(animation.sample(0).value, fx(500.0));
+    }
+
+    #[test]
+    fn the_dock_jumps_as_high_as_asked() {
+        for height in [10, 21, 30] {
+            let jump = Motions::DEFAULT
+                .get(Name::DockBounce)
+                .kick(0, fx(500.0), bounce_velocity(height));
+            let (omega, zeta) = spring_parameters(Motions::DEFAULT.get(Name::DockBounce));
+            let mut peak = 0.0f64;
+            let mut hops = 0;
+            let mut was_up = false;
+            for ms in 0..1500 {
+                let t = ms as f64 / 1000.0;
+                let sample = jump.sample(ns(t));
+                let got = real(sample.value);
+                if sample.done {
+                    assert_eq!(got, 500.0);
+                    continue;
+                }
+                // The floor is the same as the reference's, to a hundredth.
+                let (x, _) = integrate(omega, zeta, 500.0, 500.0, -(height * BOUNCE_KICK) as f64, t);
+                assert!((got - x).abs() < 0.01, "h={height} t={t}: {got} vs {x}");
+                peak = peak.max(500.0 - got);
+                let up = got < 499.0;
+                if up && !was_up {
+                    hops += 1;
+                }
+                was_up = up;
+            }
+            assert!(
+                (peak - height as f64).abs() <= height as f64 * 0.1,
+                "asked for {height}, went up {peak}"
+            );
+            assert!((1..=3).contains(&hops), "{hops} hops");
+        }
     }
 
     #[test]

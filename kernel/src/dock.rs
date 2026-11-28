@@ -16,7 +16,8 @@
 use alloc::vec::Vec;
 
 use corrode_abi::launcher;
-use corrode_render::anim::{Animation, Fx, Spring, Velocity};
+use corrode_render::anim::{Animation, Fx};
+use corrode_render::motion::{self, Name};
 use corrode_render::scene::{Layer, LayerId, Scene};
 use corrode_render::{Color, Rect, Renderer};
 use corrode_text::{Coverage, Style, Weight};
@@ -451,6 +452,7 @@ impl Dock {
             return;
         }
         let (places, (left, width)) = self.layout(over);
+        let magnify = crate::look::motion(Name::DockMagnify);
         if let (Some(over), true) = (over, self.magnify > 100) {
             if let (Some(app), Some(place)) = (APPS.get(over), places.get(over)) {
                 println!("dock       : {} grows to {} px", app.title, place.2);
@@ -469,31 +471,32 @@ impl Dock {
                     if let corrode_render::scene::Content::ScaledMask { src: shown } = &mut layer.content {
                         *shown = src;
                     }
-                    layer.x = layer.x.retarget(now, Fx::from_int(x), Spring::SNAPPY);
-                    layer.y = layer.y.retarget(now, Fx::from_int(y), Spring::SNAPPY);
-                    layer.width = layer.width.retarget(now, Fx::from_int(size as i32), Spring::SNAPPY);
-                    layer.height = layer.height.retarget(now, Fx::from_int(size as i32), Spring::SNAPPY);
+                    layer.x = magnify.retarget(&layer.x, now, Fx::from_int(x));
+                    layer.y = magnify.retarget(&layer.y, now, Fx::from_int(y));
+                    layer.width = magnify.retarget(&layer.width, now, Fx::from_int(size as i32));
+                    layer.height = magnify.retarget(&layer.height, now, Fx::from_int(size as i32));
                 }
             }
             // The dot stays under the icon's middle, on the floor.
             if let Some(layer) = icon.dot.and_then(|id| scene.layer_mut(id)) {
                 let middle = x + (size - DOT) as i32 / 2;
-                layer.x = layer.x.retarget(now, Fx::from_int(middle), Spring::SNAPPY);
+                layer.x = magnify.retarget(&layer.x, now, Fx::from_int(middle));
             }
             // The name rides above the icon's top, over its middle.
             let (dx, dy) = (x + size as i32 / 2 - (icon.at.0 + self.size as i32 / 2), y - icon.at.1);
             for (id, inset) in icon.tooltip.into_iter().flatten().zip([(0, 0), (10, 4)]) {
                 if let Some(layer) = scene.layer_mut(id) {
                     let (x, y) = (icon.tip_at.0 + inset.0 + dx, icon.tip_at.1 + inset.1 + dy);
-                    layer.x = layer.x.retarget(now, Fx::from_int(x), Spring::SNAPPY);
-                    layer.y = layer.y.retarget(now, Fx::from_int(y), Spring::SNAPPY);
+                    layer.x = magnify.retarget(&layer.x, now, Fx::from_int(x));
+                    layer.y = magnify.retarget(&layer.y, now, Fx::from_int(y));
                 }
             }
         }
         if let Some(layer) = scene.layer_mut(self.pane) {
-            layer.x = layer.x.retarget(now, Fx::from_int(left), Spring::SNAPPY);
-            layer.width = layer.width.retarget(now, Fx::from_int(width as i32), Spring::SNAPPY);
+            layer.x = magnify.retarget(&layer.x, now, Fx::from_int(left));
+            layer.width = magnify.retarget(&layer.width, now, Fx::from_int(width as i32));
         }
+        let label = crate::look::motion(Name::DockLabel);
         for (index, shown) in [(self.hovered, false), (over, true)] {
             let Some(icon) = index.and_then(|index| self.icons.get(index)) else {
                 continue;
@@ -502,7 +505,7 @@ impl Dock {
             for id in icon.tooltip.into_iter().flatten() {
                 if let Some(layer) = scene.layer_mut(id) {
                     let from = layer.opacity.sample(now).value;
-                    layer.opacity = Animation::ease(now, 120, from, opacity, corrode_render::anim::Ease::Out);
+                    layer.opacity = label.play(now, from, opacity);
                 }
             }
         }
@@ -612,17 +615,13 @@ impl Dock {
         if self.bounce {
             let height = (self.size * 45 / 100) as i32;
             // It lands where it rests now: lifted or grown, if the pointer
-            // is on it.
+            // is on it. It starts there too, already going up: a kick off
+            // the floor, not a jump cut to the top.
             let rest = self.layout(self.hovered).0.get(index).map_or(icon.at.1, |place| place.1);
+            let bounce = crate::look::motion(Name::DockBounce);
             for id in [Some(icon.tile), icon.glyph].into_iter().flatten() {
                 if let Some(layer) = scene.layer_mut(id) {
-                    layer.y = Animation::spring(
-                        now,
-                        Fx::from_int(rest - height),
-                        Fx::from_int(rest),
-                        Velocity::ZERO,
-                        Spring::BOUNCY,
-                    );
+                    layer.y = bounce.kick(now, Fx::from_int(rest), motion::bounce_velocity(height));
                 }
             }
         }
@@ -661,7 +660,10 @@ impl Dock {
             }
             icon.running = running;
             if let Some(layer) = icon.dot.and_then(|id| scene.layer_mut(id)) {
-                layer.opacity = Animation::rest(Fx::from_int(if running { 255 } else { 0 }));
+                let now = crate::time::now_ns();
+                let from = layer.opacity.sample(now).value;
+                let to = Fx::from_int(if running { 255 } else { 0 });
+                layer.opacity = crate::look::motion(Name::DockDot).play(now, from, to);
             }
         }
     }

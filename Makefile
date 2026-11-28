@@ -1788,3 +1788,11 @@ user-test:
 # Only ever removes build output this Makefile created.
 clean-artifacts:
 	rm -rf build target
+
+# Real frames of one motion (SCENARIO=open|close|minimize|restore), as PPM in
+# build/motion-SCENARIO/ with the time each was asked for: how a motion is
+# judged here. scripts/motion-gif.sh turns a set into a GIF.
+SCENARIO ?= open
+FRAMES ?= 24
+motion-capture: iso
+	@bash scripts/motion-capture.sh $(SCENARIO) build/motion-$(SCENARIO) $(FRAMES) -- $(QEMU_COMMON)
