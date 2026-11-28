@@ -1474,7 +1474,7 @@ impl Desk {
             .iter()
             .position(|managed| managed.window == window && managed.popover)
         {
-            self.resize(scene, index, size);
+            self.resize_with(scene, index, size, true);
         }
     }
 
@@ -2698,7 +2698,7 @@ impl Desk {
                         managed.unzoomed = Some((managed.at, (managed.width, managed.height)));
                     }
                     println!("desktop    : window {} snapped {:?}", managed.window, snap);
-                    self.resize(scene, index, (rect.width, rect.height - BAR));
+                    self.resize_with(scene, index, (rect.width, rect.height - BAR), true);
                     self.move_to(scene, index, (rect.x, rect.y), now);
                 }
             }
@@ -2924,7 +2924,7 @@ impl Desk {
         println!("desktop    : window {} zoomed", managed.window);
         let mut at = at;
         if resizable && size != (managed.width, managed.height) {
-            self.resize(scene, index, size);
+            self.resize_with(scene, index, size, true);
             // It may have come out smaller than asked: centred, then.
             let width = self.windows[index].width;
             if width < size.0 {
@@ -3060,12 +3060,19 @@ impl Desk {
         // Zoom puts it back where and as big as it was before the drag.
         managed.unzoomed = Some((self.drag_from, (managed.width, managed.height)));
         println!("desktop    : window {} snapped {:?}", managed.window, snap);
-        self.resize(scene, index, (rect.width, rect.height - BAR));
+        self.resize_with(scene, index, (rect.width, rect.height - BAR), true);
         self.move_to(scene, index, (rect.x, rect.y), now);
     }
 
     /// Make window `index` `size`, its program and every layer of it.
+    /// Resize window `index` to follow the pointer: at once.
     fn resize<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, size: (u32, u32)) {
+        self.resize_with(scene, index, size, false);
+    }
+
+    /// Resize window `index` to `size`; if `smooth`, growing on the window
+    /// move's spring rather than at once.
+    fn resize_with<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, size: (u32, u32), smooth: bool) {
         let Some(managed) = self.windows.get_mut(index) else {
             return;
         };
@@ -3073,6 +3080,13 @@ impl Desk {
             return;
         };
         println!("desktop    : window {} is now {}x{}", managed.window, width, height);
+        // A window that grows, grows: its glass and shadow on the same spring
+        // that carries it, the body revealed as they go (its rectangle crops
+        // its new pixels). One that shrinks goes at once: its body is
+        // already the smaller size, and glass lingering around it would show.
+        let grows = smooth && width >= managed.width && height >= managed.height;
+        let motion = crate::look::motion(Name::WindowMove);
+        let now = crate::time::now_ns();
         managed.width = width;
         managed.height = height;
         let blur = SHADOW_BLUR as u32;
@@ -3087,8 +3101,13 @@ impl Desk {
         ];
         for (id, w, h) in sizes {
             if let Some(layer) = id.and_then(|id| scene.layer_mut(id)) {
-                layer.width = Animation::rest(Fx::from_int(w as i32));
-                layer.height = Animation::rest(Fx::from_int(h as i32));
+                if grows {
+                    layer.width = motion.retarget(&layer.width, now, Fx::from_int(w as i32));
+                    layer.height = motion.retarget(&layer.height, now, Fx::from_int(h as i32));
+                } else {
+                    layer.width = Animation::rest(Fx::from_int(w as i32));
+                    layer.height = Animation::rest(Fx::from_int(h as i32));
+                }
                 if let corrode_render::scene::Content::Surface {
                     width: sw,
                     height: sh,
