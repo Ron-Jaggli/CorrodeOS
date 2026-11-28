@@ -117,6 +117,11 @@ pub const SYS_SEAL: u64 = 20;
 /// first `rdx` bytes zeroed, if the message was changed or another sealer
 /// sealed it.
 pub const SYS_UNSEAL: u64 = 21;
+/// Stop the task the Task capability in `rdi` names. Needs WRITE on it. The
+/// kernel stops only what a person may stop (`task::stoppable`): the lock
+/// screen, the panel, drivers and services are refused with
+/// [`error::REFUSED`]. The task ends at its next tick in ring 3.
+pub const SYS_STOP: u64 = 22;
 
 /// Slot argument meaning "nowhere".
 ///
@@ -187,6 +192,9 @@ pub mod kind {
     pub const POOL: u8 = 13;
     pub const WINDOW: u8 = 14;
     pub const SEALER: u8 = 15;
+    /// A read-only report the kernel writes when it is mapped: the running
+    /// tasks, the PCI functions, the kernel's log. See [`super::report`].
+    pub const REPORT: u8 = 16;
 }
 
 /// Sealed messages, as `SYS_SEAL` writes them: the nonce, the tag, then the
@@ -197,6 +205,54 @@ pub mod seal {
     /// The longest message one call seals: what the secure core's mailbox
     /// carries.
     pub const MOST: usize = 4032;
+}
+
+/// The reports a Report capability maps (`SYS_MAP` on one): text, a line
+/// each, written by the kernel at the moment of the call. The answer's
+/// first word is the address, the second the length in bytes.
+pub mod report {
+    /// One line a task: `ID NAME STATE CPU SWITCHES`.
+    pub const TASKS: u8 = 1;
+    /// One line a PCI function: `BUS:DEV.FN VENDOR:DEVICE CLASS`.
+    pub const PCI: u8 = 2;
+    /// The kernel's log, its newest lines, oldest first.
+    pub const LOG: u8 = 3;
+}
+
+/// Asking the grants service for a capability. The terminal calls it with
+/// [`ASK`](grants::ASK) and a word 0 naming what for, and gets
+/// [`ANSWER`](grants::ANSWER) with a status in word 0. The service does
+/// not trust the caller to say what the person is shown: the prompt's
+/// words come from the kernel's own table and the caller's task, which
+/// the kernel knows.
+pub mod grants {
+    pub const ASK: u64 = 100;
+    pub const ANSWER: u64 = 101;
+    /// Word 0 of an ask.
+    pub const PS: u64 = 1;
+    /// Word 1 is the task's number.
+    pub const KILL: u64 = 2;
+    pub const LSPCI: u64 = 3;
+    pub const DMESG: u64 = 4;
+    /// Statuses, in word 0 of the answer.
+    ///
+    /// The person clicked Allow, and the capability is in its slot.
+    pub const GRANTED: u64 = 0;
+    /// The person clicked Deny, or pressed Escape. Nothing was handed over.
+    pub const DENIED: u64 = 1;
+    /// Nobody answered in time. Nothing was handed over.
+    pub const TIMED_OUT: u64 = 2;
+    /// Another prompt is up. Nothing was handed over.
+    pub const BUSY: u64 = 3;
+    /// The screen is locked, or there is no pointer to click with.
+    pub const UNAVAILABLE: u64 = 4;
+    /// A task that may not be stopped, or that is not there. No prompt was
+    /// shown.
+    pub const NOT_ALLOWED: u64 = 5;
+    /// The slot it goes in is occupied: `revoke` first.
+    pub const HELD: u64 = 6;
+    /// Not a thing to ask for.
+    pub const UNKNOWN: u64 = 7;
 }
 
 /// What every desktop program is handed, in the same slots, and what it may
@@ -232,6 +288,22 @@ pub mod app {
     /// [`window::RUN_TEXT`](super::window::RUN_TEXT) and
     /// [`window::RUN`](super::window::RUN) as well as every window call.
     pub const RUNNER: usize = 10;
+    /// For the terminal only: a send-only endpoint to the grants service,
+    /// which shows the person a prompt no program can draw or answer and,
+    /// if they click Allow, puts one capability in the caller's own slots
+    /// below ([`super::grants`]).
+    pub const GRANTS: usize = 11;
+    /// What a grant puts there, one slot each. All without the right to
+    /// pass them on. Empty until the person has allowed it.
+    ///
+    /// A report of the running tasks (`ps`).
+    pub const GRANTED_TASKS: usize = 12;
+    /// A report of the PCI functions (`lspci`).
+    pub const GRANTED_PCI: usize = 13;
+    /// A report of the kernel's log (`dmesg`).
+    pub const GRANTED_LOG: usize = 14;
+    /// The one task `kill` may stop: a Task capability with WRITE.
+    pub const GRANTED_STOP: usize = 15;
 
     /// Pages in each program's pool.
     pub const POOL_PAGES: u64 = 256;

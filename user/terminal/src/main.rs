@@ -21,13 +21,15 @@
 
 extern crate alloc;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use corrode_input::{modifier, Key};
 use corrode_line::{Editor, Outcome};
-use corrode_rt::abi::{app, kind, rights, window};
+use corrode_rt::abi::{app, grants, kind, rights, window};
 use corrode_rt::println;
 use corrode_shell::{About, Fs, Host, Output, Shell};
 use corrode_ui::{line_height, width_of, Event, Rgb, Style, Window};
@@ -60,7 +62,7 @@ const SLOTS: usize = 16;
 
 /// The terminal's own commands, how to call them, and what they do. The
 /// shell lists them in `help` after its own.
-const COMMANDS: [About; 13] = [
+const COMMANDS: [About; 19] = [
     ("clear", "", "start with an empty window (or Ctrl+L)"),
     ("history", "", "the lines typed so far"),
     ("uptime", "", "time since the machine started"),
@@ -72,6 +74,12 @@ const COMMANDS: [About; 13] = [
     ("quit", "APP", "try to close APP's windows (the terminal may not)"),
     ("seal", "", "try to seal with the secure core (the terminal may not)"),
     ("win", "PATH [ARGS]", "run a Windows program; it sees its own folder alone"),
+    ("grant", "COMMAND", "ask for what COMMAND needs, then run it"),
+    ("revoke", "[ps|kill|lspci|dmesg]", "give back what grant gave"),
+    ("ps", "", "the running tasks (after grant ps)"),
+    ("kill", "ID", "stop a task (after grant kill ID)"),
+    ("lspci", "", "the PCI devices (after grant lspci)"),
+    ("dmesg", "", "the kernel's log (after grant dmesg)"),
     ("about", "", "what this is"),
     ("exit", "", "close this terminal"),
 ];
@@ -402,6 +410,18 @@ impl Host for System<'_> {
                 }
                 Some(path) => win(&corrode_shell::fs::resolve(self.cwd, path), &rest[1..], out),
             },
+            "grant" => grant(rest, out),
+            "revoke" => revoke(rest, out),
+            "ps" | "lspci" | "dmesg" | "kill" => {
+                let which = args[0].as_str();
+                match Needs::of(which, rest) {
+                    Ok(needs) => needs.run(out),
+                    Err(message) => {
+                        out.error(&message);
+                        1
+                    }
+                }
+            }
             "about" => {
                 out.line("CorrodeOS terminal: a ring 3 program holding a window,");
                 out.line("a pool of memory, the log and the boot medium's files,");
@@ -411,6 +431,214 @@ impl Host for System<'_> {
             _ => return None,
         })
     }
+}
+
+/// What a command that needs permission needs: which, and for `kill` the
+/// task.
+struct Needs {
+    /// The command's name.
+    command: &'static str,
+    /// What to ask the grants service for, and for which task.
+    what: u64,
+    target: u64,
+    /// Where the capability lands.
+    slot: usize,
+}
+
+/// The task the held `kill` capability was asked for. The capability does
+/// not say, and the terminal must not stop another task by mistake.
+static KILL_TARGET: AtomicU64 = AtomicU64::new(0);
+
+/// Every slot a grant can fill, with the name `revoke` knows it by.
+const GRANTED: [(&str, usize); 4] = [
+    ("ps", app::GRANTED_TASKS),
+    ("lspci", app::GRANTED_PCI),
+    ("dmesg", app::GRANTED_LOG),
+    ("kill", app::GRANTED_STOP),
+];
+
+fn held(slot: usize) -> bool {
+    corrode_rt::identify(slot).is_ok()
+}
+
+impl Needs {
+    /// What `command` with `args` needs, or the error to say if it is not
+    /// used right.
+    fn of(command: &str, args: &[String]) -> Result<Needs, String> {
+        match command {
+            "ps" | "lspci" | "dmesg" if args.is_empty() => {
+                let (name, what, slot) = match command {
+                    "ps" => ("ps", grants::PS, app::GRANTED_TASKS),
+                    "lspci" => ("lspci", grants::LSPCI, app::GRANTED_PCI),
+                    _ => ("dmesg", grants::DMESG, app::GRANTED_LOG),
+                };
+                Ok(Needs { command: name, what, target: 0, slot })
+            }
+            "ps" | "lspci" | "dmesg" => Err(format!("{command}: takes no arguments")),
+            "kill" => match args {
+                [id] => id
+                    .parse::<u64>()
+                    .map(|target| Needs {
+                        command: "kill",
+                        what: grants::KILL,
+                        target,
+                        slot: app::GRANTED_STOP,
+                    })
+                    .map_err(|_| format!("kill: {id} is not a task number; ps lists them")),
+                _ => Err(String::from("kill: give one task number; ps lists them")),
+            },
+            _ => Err(format!(
+                "grant: {command} needs nothing to be granted; try it without grant"
+            )),
+        }
+    }
+
+    /// Whether this terminal already holds what it needs.
+    fn held(&self) -> bool {
+        held(self.slot) && (self.what != grants::KILL || KILL_TARGET.load(Ordering::Relaxed) == self.target)
+    }
+
+    /// Run it, if the capability is held; if not, say how to get it.
+    fn run(&self, out: &mut Output) -> i32 {
+        if !held(self.slot) {
+            let ask = if self.what == grants::KILL {
+                format!("grant kill {}", self.target)
+            } else {
+                format!("grant {}", self.command)
+            };
+            println!("{}: needs permission", self.command);
+            out.error(&format!("{}: needs permission. Run: {ask}", self.command));
+            return 1;
+        }
+        match self.what {
+            grants::KILL => {
+                if KILL_TARGET.load(Ordering::Relaxed) != self.target {
+                    out.error(&format!(
+                        "kill: this terminal may stop only task {}; revoke kill, then grant kill {}",
+                        KILL_TARGET.load(Ordering::Relaxed),
+                        self.target
+                    ));
+                    return 1;
+                }
+                let stopped = corrode_rt::stop(self.slot);
+                // One door, once: stopping a task uses the grant up.
+                let _ = corrode_rt::delete(self.slot);
+                match stopped {
+                    Ok(()) => {
+                        println!("kill: task {} stopped", self.target);
+                        out.line(&format!("kill: task {} is stopping", self.target));
+                        0
+                    }
+                    Err(error) => {
+                        out.error(&format!("kill: task {} could not be stopped ({error:?})", self.target));
+                        1
+                    }
+                }
+            }
+            _ => report(self.command, self.slot, out),
+        }
+    }
+}
+
+/// Map the report in `slot` and print it a line at a time.
+fn report(command: &str, slot: usize, out: &mut Output) -> i32 {
+    let mapping = match corrode_rt::map(slot) {
+        Ok(mapping) => mapping,
+        Err(error) => {
+            out.error(&format!("{command}: the kernel would not give its report ({error:?})"));
+            return 1;
+        }
+    };
+    // SAFETY: the kernel mapped `len` bytes here read-only for the life of
+    // this task, and wrote them before it returned.
+    let bytes = unsafe { core::slice::from_raw_parts(mapping.address, mapping.len) };
+    let mut lines = 0;
+    for line in String::from_utf8_lossy(bytes).lines() {
+        let line: String = line.chars().filter(|c| !c.is_control() || *c == '\t').collect();
+        out.line(&line);
+        lines += 1;
+    }
+    println!("{command}: {lines} lines");
+    0
+}
+
+/// `grant COMMAND`: ask the kernel for what COMMAND needs and, if the
+/// person clicked Allow, run it. The kernel shows the prompt and nothing
+/// here can answer it.
+fn grant(args: &[String], out: &mut Output) -> i32 {
+    let Some((command, rest)) = args.split_first() else {
+        out.error("grant: which command? ps, kill ID, lspci or dmesg");
+        return 1;
+    };
+    let needs = match Needs::of(command, rest) {
+        Ok(needs) => needs,
+        Err(message) => {
+            out.error(&message);
+            return 1;
+        }
+    };
+    if needs.held() {
+        return needs.run(out);
+    }
+    if held(needs.slot) {
+        out.error(&format!(
+            "grant: this terminal holds the grant for task {} already; revoke kill first",
+            KILL_TARGET.load(Ordering::Relaxed)
+        ));
+        return 1;
+    }
+    let message = corrode_rt::Message::new(grants::ASK, [needs.what, needs.target, 0, 0]);
+    println!("grant: asking for {}", needs.command);
+    let status = match corrode_rt::call(app::GRANTS, message, None) {
+        Ok(answer) => answer.message.words[0],
+        Err(error) => {
+            out.error(&format!("grant: no grants service ({error:?})"));
+            return 1;
+        }
+    };
+    if status != grants::GRANTED {
+        let why = match status {
+            grants::DENIED => "you said no",
+            grants::TIMED_OUT => "nobody answered in time",
+            grants::BUSY => "another question is on screen",
+            grants::UNAVAILABLE => "no one could answer: the screen is locked, or there is no pointer",
+            grants::NOT_ALLOWED => "that task cannot be stopped (or is not there)",
+            grants::HELD => "already held",
+            _ => "the kernel did not understand",
+        };
+        println!("grant: {} refused: {why}", needs.command);
+        out.error(&format!("grant: {}: {why}. Nothing was granted.", needs.command));
+        return 1;
+    }
+    if needs.what == grants::KILL {
+        KILL_TARGET.store(needs.target, Ordering::Relaxed);
+    }
+    println!("grant: {} allowed", needs.command);
+    needs.run(out)
+}
+
+/// `revoke [WHAT]`: drop what grant gave -- one thing, or all -- so the
+/// terminal is back to what it started with. The terminal drops its own
+/// capability; the kernel does not take it back.
+fn revoke(args: &[String], out: &mut Output) -> i32 {
+    let mut dropped = Vec::new();
+    for (name, slot) in GRANTED {
+        let wanted = args.is_empty() || args.iter().any(|arg| arg == name);
+        if wanted && held(slot) && corrode_rt::delete(slot).is_ok() {
+            dropped.push(name);
+        }
+    }
+    if let Some(unknown) = args.iter().find(|arg| !GRANTED.iter().any(|(name, _)| name == arg)) {
+        out.error(&format!("revoke: {unknown} is not something grant gives: ps, kill, lspci, dmesg"));
+        return 1;
+    }
+    println!("revoke: gave back {}", dropped.join(", "));
+    if dropped.is_empty() {
+        out.line("revoke: nothing was held");
+    } else {
+        out.line(&format!("revoke: gave back {}", dropped.join(", ")));
+    }
+    0
 }
 
 /// Go, and take the window with us: the window manager drops a window
@@ -455,6 +683,7 @@ fn caps(out: &mut Output) {
             kind::POOL => "pool",
             kind::WINDOW => "window",
             kind::SEALER => "sealer",
+            kind::REPORT => "report",
             _ => "unknown",
         };
         let mut letters = String::new();
@@ -474,6 +703,11 @@ fn caps(out: &mut Output) {
             app::FILES => "the files",
             app::SHELL => "the desktop shell",
             app::SEAL => "sealing, by the secure core",
+            app::GRANTS => "the right to ask for more",
+            app::GRANTED_TASKS => "granted: the running tasks",
+            app::GRANTED_PCI => "granted: the PCI devices",
+            app::GRANTED_LOG => "granted: the kernel's log",
+            app::GRANTED_STOP => "granted: stopping one task",
             _ => "",
         };
         out.line(format!("{slot:>3}  {letters}  {name}  {what}").trim_end());

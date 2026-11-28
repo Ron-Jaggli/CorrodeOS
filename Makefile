@@ -75,7 +75,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test
+.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
 all: iso
@@ -1760,6 +1760,13 @@ terminal-test: iso
 	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
 	@grep -E "^terminal " build/serial.log || echo "terminal-test: the terminal said nothing"
 	@test -s build/terminal.ppm && pnmtopng build/terminal.ppm > build/terminal.png 2>/dev/null && rm -f build/terminal.ppm && echo "wrote build/terminal.png" || true
+
+# The trusted prompt, answered every way a person can answer it: Deny, no
+# answer, keys, Escape, Allow, with the monitor's real keys and mouse. The
+# test build says where the buttons are; the normal one never does.
+prompt-test:
+	$(MAKE) FEATURES=prompt-test iso
+	QEMU_COMMON="$(QEMU_COMMON)" SHOT_DELAY=$(SHOT_DELAY) bash scripts/prompt-test.sh
 
 # Boot with the deliberate page fault enabled and capture what the handler says.
 fault-test:

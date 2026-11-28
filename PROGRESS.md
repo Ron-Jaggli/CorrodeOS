@@ -3508,6 +3508,76 @@ over `verdigris/`, `pe/`, `user/fileview`, `corrode_rt::win` and about
 would make it one subtree that needs only CorrodeOS's `abi` and `rt`.
 It cannot leave CorrodeOS: it speaks CorrodeOS's IPC and capabilities.
 
+## 101. `grant`, `revoke`, `ps`, `kill`, `lspci`, `dmesg`: a prompt no program can answer
+
+The docs under `root/docs/` promised a capability-scoped `grant` and the
+commands behind it. They exist now, and the docs describe them.
+
+**Corrected from the brief.** `exit` already existed, and the window
+server already cleaned up after a finished task: `Desk::forget_abandoned`
+(input.rs) drops the window of any task that has finished, as close-test
+and churn-test check. What `windows.rs` says is only that the surface's
+*frames* are not given back. Nothing was needed there.
+
+**The path.** The terminal alone holds a send endpoint to a kernel
+`grants` service (`app::GRANTS`, 11). It asks by number (`ps`, `kill ID`,
+`lspci`, `dmesg`); the service words the question itself, from its table
+and from the caller's name and number, which the kernel knows. It asks
+`prompt` and, only on Allow, `issue_to`s one capability into the caller's
+own slot (`app::GRANTED_*`, 12 to 15), never with GRANT.
+
+- **The prompt** (`kernel/src/prompt.rs`, driven by the `Desk`) is scene
+  layers above everything, the lock screen's cover included, not a window.
+  While up it has every key and pointer event. Only a press and release
+  both on Allow grants: keys are swallowed, Escape is Deny. The buttons
+  wake 500 ms after it appears, it is a Deny after 30 s or when the screen
+  locks, and Allow is at a random place in the card. Refused with no
+  prompt if the screen is locked or no pointer has moved.
+- **Reports** (`kernel/src/report.rs`): `Object::Report` (kind 16), READ
+  only, mapped with the existing `SYS_MAP`. The kernel rewrites a fixed
+  set of frames at each map, so a report is as new as the call and no frames
+  are leaked per `ps`. Tasks, PCI functions, and the log.
+- **The log ring**: `serial::_print` copies what it prints into a 64 KiB
+  ring under its own lock; `dmesg` reads its tail. There was no kernel log
+  to read before.
+- **`kill`**: a Task capability with WRITE, one task, and a new
+  `SYS_STOP`. `task::stoppable` allows the desktop's applications and
+  Windows programs and nothing else. The lock screen is not one: stopping
+  it would unlock the screen. Checked when asked (no prompt for a refused
+  target), again when allowed, and again in `SYS_STOP`.
+- **Terminal**: `grant COMMAND`, `revoke [WHAT]`, `ps`, `kill`, `lspci`,
+  `dmesg`. A grant lasts until `revoke` or exit (so `ps` runs again without
+  asking); a `kill` grant is used up by stopping its task. `revoke` is the
+  terminal deleting its own slot, not the kernel taking one back; the docs
+  say so.
+
+**Checks.**
+- Boot (every boot): the layout never overlaps or leaves the card; kill is
+  refused for kernel tasks; the reports say true things; a client that
+  only holds the right to ask, asking when nobody can answer, is refused
+  and *holds nothing afterwards* (`grants: ... was handed nothing`, and the
+  service logs `BUG` if a refusal ever leaves a grant behind).
+- `./corrode prompt-test` (a `prompt-test` build, which says where the
+  buttons are on the log; the normal build never does): with the monitor's
+  real keys and mouse, Deny, no answer, Enter/Space/letters then Escape,
+  Allow for `ps` then `revoke` then `ps` again, Allow for `dmesg`, `kill 0`
+  refused with no prompt, and a `kill` of the terminal's own task allowed
+  and carried out. 14 checks. The screenshot is `build/prompt.png`.
+
+- **Choice:** grants persist until revoked, as the docs implied (sudo's
+  timestamp, not a one-shot), except `kill`, which names one task and is
+  spent on it.
+- **Choice:** reports are READ-only Report objects mapped by `SYS_MAP`, not
+  endpoints read 32 bytes a call.
+- **Open:** the PS/2 and USB drivers are inside the trust boundary: ring 3
+  tasks that see every key already, and a hostile one could click where it
+  guessed Allow is. The random place makes that a guess. The docs say so.
+- **Open:** `revoke` is voluntary on the terminal's part, since the
+  terminal holds the capability. A forced revoke by the kernel would need
+  the service to reach into the terminal's slots; not built.
+- **Open:** `./corrode clippy` fails on `render/src/software.rs:456` (too
+  many arguments), as it does on HEAD without these changes.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

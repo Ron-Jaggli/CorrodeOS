@@ -146,11 +146,74 @@ pub fn _print(args: fmt::Arguments) {
     });
 }
 
+/// What `dmesg` reads: the last bytes the kernel printed, as the console
+/// saw them. Written inside `_print`, under the console lock, so it holds
+/// exactly what the serial port got and never a torn line of its own.
+const RING: usize = 64 * 1024;
+static mut LOG_RING: [u8; RING] = [0; RING];
+/// Bytes ever written. The newest `min(this, RING)` are in the ring, the
+/// last of them at `(this - 1) % RING`.
+static LOG_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+/// # Safety
+/// The console lock must be held.
+unsafe fn ring_push(bytes: &[u8]) {
+    let ring = &mut *core::ptr::addr_of_mut!(LOG_RING);
+    let mut total = LOG_TOTAL.load(Ordering::Relaxed);
+    for byte in bytes {
+        ring[total % RING] = *byte;
+        total = total.wrapping_add(1);
+    }
+    LOG_TOTAL.store(total, Ordering::Release);
+}
+
+/// Copy the newest of the log that fits `out` into it, beginning at a line
+/// start, and say how many bytes that is. Takes the console lock, as a
+/// print does, so it never sees half a write.
+pub fn log_tail(out: &mut [u8]) -> usize {
+    x86_64::without_interrupts(|| {
+        while LOCK
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        LOCK.owner.store(x86_64::cpu::index(), Ordering::Relaxed);
+        let total = LOG_TOTAL.load(Ordering::Acquire);
+        let held = total.min(RING);
+        let want = held.min(out.len());
+        // SAFETY: the console lock is held, so nobody writes the ring.
+        let ring = unsafe { &*core::ptr::addr_of!(LOG_RING) };
+        let first = total - want;
+        for (at, slot) in out[..want].iter_mut().enumerate() {
+            *slot = ring[(first + at) % RING];
+        }
+        LOCK.owner.store(NO_OWNER, Ordering::Relaxed);
+        LOCK.locked.store(false, Ordering::Release);
+        // If the ring wrapped, or `out` was short, the first line is cut:
+        // start after its end.
+        if first > 0 {
+            match out[..want].iter().position(|byte| *byte == b'\n') {
+                Some(end) => {
+                    out.copy_within(end + 1..want, 0);
+                    want - end - 1
+                }
+                None => 0,
+            }
+        } else {
+            want
+        }
+    })
+}
+
 /// COM1, and under `hw-log` the screen as well.
 struct Tee<'a>(&'a mut SerialPort);
 
 impl Write for Tee<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        // SAFETY: only constructed inside `_print`, with the console lock held.
+        unsafe { ring_push(s.as_bytes()) };
         self.0.write_str(s)?;
         // SAFETY: only constructed inside `_print`, with the console lock held.
         #[cfg(feature = "hw-log")]

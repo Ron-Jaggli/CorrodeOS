@@ -293,6 +293,9 @@ kernel/          the privileged kernel
   src/switcher.rs  Alt+Tab's panel of windows
   src/spotlight.rs Alt+Space: search for apps and files
   src/banner.rs    a notification on screen
+  src/prompt.rs    the trusted prompt: a question only the kernel can draw or the person answer
+  src/grants.rs    the service `grant` asks: one capability, only on a click on Allow
+  src/report.rs    what the kernel knows as text (tasks, PCI, log), for a task that was allowed
   src/notify.rs    notifications waiting to be shown, and the last few
   src/context.rs   what was right-clicked, for the menu program
   src/rtc.rs       the CMOS clock, read once, for the menu bar's time

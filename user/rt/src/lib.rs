@@ -358,6 +358,22 @@ pub fn delete(slot: usize) -> Result<()> {
     )
 }
 
+/// Stop the task the Task capability in `slot` names. Needs WRITE on it. The
+/// kernel refuses any task a person may not stop: the lock screen, the
+/// panel, drivers and services.
+pub fn stop(slot: usize) -> Result<()> {
+    check(
+        sys::call(
+            abi::SYS_STOP,
+            sys::Args {
+                rdi: slot as u64,
+                ..sys::Args::NONE
+            },
+        )
+        .rax,
+    )
+}
+
 /// Memory the kernel mapped for us: where it is and how long.
 ///
 /// The address was the kernel's choice. The length is in bytes and is as

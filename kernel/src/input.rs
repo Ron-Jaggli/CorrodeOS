@@ -789,6 +789,9 @@ pub struct Desk {
     reveal: Option<[u64; 4]>,
     /// The notification on screen, if any.
     banner: Option<crate::banner::Banner>,
+    /// The trusted prompt, while one is up: it has every key and every
+    /// pointer event until it is answered.
+    prompt: Option<crate::prompt::Prompt>,
     /// Window ids, the one most recently in front first: the switcher's
     /// order.
     recent: Vec<usize>,
@@ -948,6 +951,7 @@ impl Desk {
             spotlight: None,
             reveal: None,
             banner: None,
+            prompt: None,
             recent: Vec::new(),
         };
         let src = Rect::new(0, LINE_ROW as i32, 1, line_height);
@@ -1007,6 +1011,7 @@ impl Desk {
         self.restack(scene);
         self.forget_abandoned(scene, now);
         self.notifications(renderer, scene, now);
+        self.prompt_tick(renderer, scene, now);
 
         // What programs have drawn since the last frame.
         for managed in &self.windows {
@@ -1023,6 +1028,13 @@ impl Desk {
                     crate::check("input", "...and a mouse", mouse);
                     if mouse {
                         self.show_pointer(scene, now);
+                    }
+                }
+                // While the trusted prompt is up, it has every key and no
+                // window hears one. Escape is Deny; nothing allows.
+                Event::Key { key, pressed, .. } if self.prompt.is_some() => {
+                    if pressed && key == KEY_ESCAPE {
+                        self.finish_prompt(scene, crate::prompt::Decision::Deny);
                     }
                 }
                 // While the screen is covered, the cover has every key.
@@ -1137,9 +1149,13 @@ impl Desk {
                     buttons,
                     wheel,
                 } => {
-                    self.pointer(scene, now, dx, dy, buttons);
-                    if wheel != 0 {
-                        self.scroll(scene, wheel);
+                    if self.prompt.is_some() {
+                        self.prompt_pointer(scene, now, dx, dy, buttons);
+                    } else {
+                        self.pointer(scene, now, dx, dy, buttons);
+                        if wheel != 0 {
+                            self.scroll(scene, wheel);
+                        }
                     }
                     self.restack(scene);
                 }
@@ -1157,9 +1173,13 @@ impl Desk {
                     };
                     let dx = across(x, screen.width) - self.at.0;
                     let dy = across(y, screen.height) - self.at.1;
-                    self.pointer(scene, now, dx, dy, buttons);
-                    if wheel != 0 {
-                        self.scroll(scene, wheel);
+                    if self.prompt.is_some() {
+                        self.prompt_pointer(scene, now, dx, dy, buttons);
+                    } else {
+                        self.pointer(scene, now, dx, dy, buttons);
+                        if wheel != 0 {
+                            self.scroll(scene, wheel);
+                        }
                     }
                     self.restack(scene);
                 }
@@ -1720,6 +1740,14 @@ impl Desk {
                 scene.raise(id);
             }
         }
+        // The trusted prompt is above everything a program can make, the
+        // lock screen's cover too.
+        if let Some(prompt) = &self.prompt {
+            let ids: Vec<LayerId> = prompt.layers().collect();
+            for id in ids {
+                scene.raise(id);
+            }
+        }
         if let Some([below, above]) = self.pointer {
             scene.raise(below);
             scene.raise(above);
@@ -2142,6 +2170,132 @@ impl Desk {
 
     /// Notifications: take down the banner once it has gone, and put up
     /// the next one waiting.
+    /// The trusted prompt: tell the grants service whether anyone could
+    /// answer one, show the question it has asked, and end one whose time
+    /// is up or whose asker has gone.
+    fn prompt_tick<R: Renderer, const N: usize>(&mut self, renderer: &mut R, scene: &mut Scene<N>, now: u64) {
+        let locked = crate::windows::locked();
+        crate::prompt::set_ready(self.moved && self.pointer.is_some() && !locked);
+        if let Some(prompt) = &self.prompt {
+            // The screen locked under it, or nobody is waiting any more.
+            if locked || crate::prompt::withdrawn(prompt.seq) {
+                self.finish_prompt(scene, crate::prompt::Decision::Deny);
+            } else if let Some(decision) = prompt.tick(now) {
+                self.finish_prompt(scene, decision);
+            }
+            return;
+        }
+        let Some(request) = crate::prompt::take_request() else {
+            return;
+        };
+        let seq = request.seq;
+        if locked || !self.moved || self.pointer.is_none() {
+            crate::prompt::answer(seq, crate::prompt::Decision::Failed);
+            return;
+        }
+        let normal = Style::px(14);
+        let drawn = [
+            ("Permission request", TITLE_STYLE),
+            (request.who.as_str(), normal),
+            (request.what.as_str(), TITLE_STYLE),
+            ("Only a click on Allow gives it.", normal),
+            ("Allow", TITLE_STYLE),
+            ("Deny", TITLE_STYLE),
+        ]
+        .map(|(text, style)| {
+            // Too wide for a slot: cut, a character at a time.
+            let mut text = String::from(text);
+            while !text.is_empty() && corrode_text::measure(&text, style).width > TITLE_SLOT.0 {
+                text.pop();
+            }
+            self.draw_text(renderer, &text, style)
+        });
+        if drawn.iter().any(Option::is_none) {
+            for (slot, _) in drawn.iter().flatten() {
+                self.titles &= !(1 << slot);
+            }
+            println!("desktop    : no room to show a permission prompt");
+            crate::prompt::answer(seq, crate::prompt::Decision::Failed);
+            return;
+        }
+        let [t, w, a, n, y, d] = drawn.map(|entry| entry.unwrap_or((0, 0)));
+        let text = |(slot, width): (usize, u32)| crate::prompt::Text {
+            src: Self::title_src(slot, TITLE_SLOT.0),
+            width,
+        };
+        let texts = crate::prompt::Texts {
+            title: text(t),
+            who: text(w),
+            what: text(a),
+            note: text(n),
+            allow: text(y),
+            deny: text(d),
+            slots: [t.0, w.0, a.0, n.0, y.0, d.0],
+        };
+        let theme = self.theme;
+        match crate::prompt::Prompt::show(scene, &theme, seq, texts, now) {
+            Some(prompt) => {
+                // Nothing under it keeps hold of the pointer.
+                if let Some((index, _, _)) = self.drag.take() {
+                    self.end_snap(scene, index, now);
+                }
+                self.sizing = None;
+                #[cfg(feature = "prompt-test")]
+                {
+                    let (allow, deny) = (prompt.allow_button(), prompt.deny_button());
+                    println!(
+                        "prompt-test: pointer {},{} allow at {},{} {}x{}, deny at {},{} {}x{}",
+                        self.at.0, self.at.1, allow.x, allow.y, allow.width, allow.height, deny.x, deny.y, deny.width, deny.height
+                    );
+                }
+                println!("desktop    : permission prompt up: {} {}", request.who, request.what);
+                self.prompt = Some(prompt);
+            }
+            None => {
+                for slot in [t.0, w.0, a.0, n.0, y.0, d.0] {
+                    self.titles &= !(1 << slot);
+                }
+                println!("desktop    : no room in the scene for a permission prompt");
+                crate::prompt::answer(seq, crate::prompt::Decision::Failed);
+            }
+        }
+    }
+
+    /// The pointer moves, with the prompt up: it goes where it is sent and
+    /// nothing under it hears. The prompt alone is told about the buttons.
+    fn prompt_pointer<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64, dx: i32, dy: i32, buttons: u8) {
+        let screen = scene.screen();
+        self.at = (
+            (self.at.0 + dx).clamp(0, screen.width as i32 - 1),
+            (self.at.1 + dy).clamp(0, screen.height as i32 - 1),
+        );
+        self.place_pointer(scene);
+        self.show_pointer(scene, now);
+        let before = self.buttons;
+        self.buttons = buttons;
+        let decision = self
+            .prompt
+            .as_mut()
+            .and_then(|prompt| prompt.pointer(self.at, before, buttons, now));
+        if let Some(decision) = decision {
+            self.finish_prompt(scene, decision);
+        }
+    }
+
+    /// The prompt is answered, or given up: take it down, give back the
+    /// atlas room, and tell the service.
+    fn finish_prompt<const N: usize>(&mut self, scene: &mut Scene<N>, decision: crate::prompt::Decision) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        let seq = prompt.seq;
+        for slot in prompt.close(scene) {
+            self.titles &= !(1 << slot);
+        }
+        println!("desktop    : permission prompt answered: {decision:?}");
+        crate::prompt::answer(seq, decision);
+    }
+
     fn notifications<R: Renderer, const N: usize>(&mut self, renderer: &mut R, scene: &mut Scene<N>, now: u64) {
         let theme = self.theme;
         if let Some(banner) = &mut self.banner {

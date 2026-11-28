@@ -28,6 +28,11 @@ Things that need permission first (see capabilities.txt):
     kill ID  stop a task                   grant kill ID
     lspci    devices on the PCI bus        grant lspci
     dmesg    the kernel's log              grant dmesg
+    revoke [ps|kill|lspci|dmesg]           give back what grant gave
+    Click Allow in the prompt the kernel shows, and the command runs. It
+    runs again without asking until you revoke, except kill, which is used
+    up by stopping its task. Without a grant, a command says what to run.
+    kill will not stop the lock screen, the panel, drivers or services.
 
 Pipes and lists work as in any shell:
     cat /docs/commands.txt | grep grant | wc -l

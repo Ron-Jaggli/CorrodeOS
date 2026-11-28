@@ -24,6 +24,11 @@ corrode-pe = { path = "../verdigris/pe" }
 corrode-shell = { path = "../shell" }
 
 [features]
+# Say, on the log, where the trusted prompt put its two buttons, so a boot
+# test that clicks with the monitor can find them. Never on by default: a
+# program that could read the log would learn where Allow is.
+prompt-test = []
+
 # Deliberately take a page fault at the end of boot to exercise the trap
 # reporting path. Ends the boot, so it is never on by default.
 fault-test = []

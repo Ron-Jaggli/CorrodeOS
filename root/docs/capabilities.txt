@@ -18,7 +18,34 @@ grant COMMAND   asks for what COMMAND needs and then runs it. The kernel
                 terminal gets exactly that one thing, without the right to
                 pass it on.
 
-revoke [WHAT]   drops what grant gave, and the terminal is back to what it
-                started with.
+                  grant ps        a report of the running tasks
+                  grant lspci     a report of the PCI devices
+                  grant dmesg     a report of the kernel's log
+                  grant kill ID   the right to stop task ID, and no other
+
+                What you are shown is worded by the kernel, from who is
+                asking and what for: the terminal cannot change it. The
+                buttons wake half a second after the prompt appears, and
+                Allow is in a different place each time. Enter, Space and
+                the other keys do nothing; Escape is Deny. If nobody
+                answers in 30 seconds it is a Deny, and so it is if the
+                screen is locked. Anything but Allow hands over nothing.
+
+                A grant lasts until you revoke it or close the terminal,
+                so ps, lspci and dmesg run without asking again. A grant
+                to stop a task is used up when it stops it. The kernel
+                refuses, without asking you, to let anyone stop the lock
+                screen, the panel, a driver or a service: killing the lock
+                screen would unlock the screen.
+
+revoke [WHAT]   drops what grant gave -- ps, lspci, dmesg or kill, or all
+                of them with no WHAT -- and the terminal is back to what it
+                started with. The terminal drops its own capability; the
+                kernel does not take one back.
 
 grant is to sudo what a key to one door is to a master key.
+
+What the prompt trusts: the kernel, and the keyboard and mouse drivers
+that feed it, which already see every key you type. A program can draw
+something that looks like the prompt; clicking that does nothing, because
+only the real one's Allow puts a capability in a task's hands.

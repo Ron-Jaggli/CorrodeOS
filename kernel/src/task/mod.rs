@@ -948,6 +948,28 @@ pub fn ending_of(id: usize) -> Option<Ending> {
     })
 }
 
+/// The programs a person may stop: the desktop's applications, which the
+/// launcher starts, and Windows programs. Not the lock screen -- stopping
+/// it would unlock the screen -- nor the panel, a driver or a service.
+const STOPPABLE: [&str; 6] = ["terminal", "settings", "about", "files", "control", "menu"];
+
+/// Whether task `id` is one a person may stop with `kill`: a live user
+/// task from [`STOPPABLE`], or a Windows program (`*.exe`, other than
+/// Verdigris's own console relay).
+pub fn stoppable(id: usize) -> bool {
+    let Some(name) = name_of(id) else {
+        return false;
+    };
+    let user = x86_64::without_interrupts(|| {
+        SCHEDULER
+            .lock()
+            .as_ref()
+            .and_then(|scheduler| scheduler.tasks.get(id))
+            .is_some_and(|task| task.user && task.state != State::Finished)
+    });
+    user && (STOPPABLE.contains(&name) || (name.ends_with(".exe") && name != "console.exe"))
+}
+
 /// What a task is called.
 pub fn name_of(id: usize) -> Option<&'static str> {
     x86_64::without_interrupts(|| Some(SCHEDULER.lock().as_ref()?.tasks.get(id)?.name))

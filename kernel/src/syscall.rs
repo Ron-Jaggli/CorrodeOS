@@ -108,7 +108,7 @@ pub use corrode_abi::{
     FROM_HARDWARE, NO_SLOT, STATUS_BAD_SYSCALL, STATUS_OK, SYS_ALLOC, SYS_CALL, SYS_CLOCK,
     SYS_COMMIT, SYS_CONFIG_READ, SYS_CONFIG_WRITE, SYS_COPY, SYS_DELETE, SYS_EXIT, SYS_IDENTIFY,
     SYS_MAP, SYS_PHYSICAL, SYS_PORT_IN, SYS_PORT_OUT, SYS_RECV, SYS_REPLY, SYS_SEAL, SYS_SEND,
-    SYS_SLEEP, SYS_UNSEAL, SYS_WAIT, SYS_YIELD,
+    SYS_SLEEP, SYS_STOP, SYS_UNSEAL, SYS_WAIT, SYS_YIELD,
 };
 
 /// Every code selector seen entering this gate, OR-ed together.
@@ -248,6 +248,9 @@ pub fn dispatch(frame: &mut TrapFrame) -> *mut TrapFrame {
                 Ok(ObjectKind::Blob) => {
                     blob::map(slot).map(|mapped| (mapped.address, mapped.len, 0, 0))
                 }
+                Ok(ObjectKind::Report) => {
+                    crate::report::map(slot).map(|mapped| (mapped.address, mapped.len, 0, 0))
+                }
                 Ok(ObjectKind::Window) => windows::map(slot).map(|mapped| {
                     (
                         mapped.address,
@@ -372,6 +375,19 @@ pub fn dispatch(frame: &mut TrapFrame) -> *mut TrapFrame {
             }
             Err(error) => frame.rax = error.code(),
         },
+
+        // Stopping a task takes a Task capability with WRITE, and the
+        // kernel's own say on which tasks a person may stop.
+        SYS_STOP => {
+            frame.rax = match cap::task_to_stop(slot) {
+                Ok(id) if task::stoppable(id) && task::stop(id) => {
+                    crate::println!("grants     : task {id} stopped through its capability");
+                    STATUS_OK
+                }
+                Ok(_) => CapError::Refused.code(),
+                Err(error) => error.code(),
+            };
+        }
 
         SYS_CLOCK => {
             frame.rax = STATUS_OK;

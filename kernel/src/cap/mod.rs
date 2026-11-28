@@ -204,6 +204,12 @@ pub enum Object {
     /// per holder, made and kept in the secure core. WRITE means may seal,
     /// READ may open what this holder sealed. See [`crate::seal`].
     Sealer(u32),
+    /// A report the kernel writes when it is mapped, `.0` one of
+    /// [`corrode_abi::report`]. READ means may map it and read it. There
+    /// is nothing to write, and the holder cannot pass it on unless it was
+    /// given GRANT, which the grants service never does. See
+    /// [`crate::report`].
+    Report(u8),
 }
 
 impl core::fmt::Debug for Object {
@@ -223,6 +229,7 @@ impl core::fmt::Debug for Object {
             Object::IoPorts { base, count } => write!(f, "IoPorts({base:#x}, {count})"),
             Object::Window(index) => write!(f, "Window({index})"),
             Object::Sealer(holder) => write!(f, "Sealer({holder})"),
+            Object::Report(which) => write!(f, "Report({which})"),
             Object::Pool(left) => write!(
                 f,
                 "Pool({} pages)",
@@ -253,6 +260,7 @@ pub enum ObjectKind {
     Pool = kind::POOL,
     Window = kind::WINDOW,
     Sealer = kind::SEALER,
+    Report = kind::REPORT,
 }
 
 impl Object {
@@ -273,6 +281,7 @@ impl Object {
             Object::Pool(_) => ObjectKind::Pool,
             Object::Window(_) => ObjectKind::Window,
             Object::Sealer(_) => ObjectKind::Sealer,
+            Object::Report(_) => ObjectKind::Report,
         }
     }
 }
@@ -764,6 +773,24 @@ pub fn interrupt_of(slot: CapPtr, required: Rights) -> Result<usize, CapError> {
 /// The task a Task capability names. Requires READ.
 pub fn task_of(slot: CapPtr) -> Result<usize, CapError> {
     let object = lookup(slot, Rights::READ)?;
+    match *object {
+        Object::Task(id) => Ok(id),
+        _ => Err(CapError::WrongType),
+    }
+}
+
+/// The report a Report capability names. Requires READ.
+pub fn report_of(slot: CapPtr) -> Result<u8, CapError> {
+    let object = lookup(slot, Rights::READ)?;
+    match *object {
+        Object::Report(which) => Ok(which),
+        _ => Err(CapError::WrongType),
+    }
+}
+
+/// The task a Task capability names, for stopping it. Requires WRITE.
+pub fn task_to_stop(slot: CapPtr) -> Result<usize, CapError> {
+    let object = lookup(slot, Rights::WRITE)?;
     match *object {
         Object::Task(id) => Ok(id),
         _ => Err(CapError::WrongType),

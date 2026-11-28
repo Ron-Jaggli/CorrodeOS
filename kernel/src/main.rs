@@ -34,6 +34,9 @@ mod memory;
 mod mm;
 mod modules;
 mod pci;
+mod prompt;
+mod grants;
+mod report;
 mod ports;
 mod remote;
 #[cfg(feature = "hw-log")]
@@ -2077,6 +2080,8 @@ const SHELL_ENDPOINT: cap::CapPtr = 80;
 /// The runner's: the window server's calls that run a Windows program from
 /// the files (`window::RUN`), for the programs given the files.
 const RUNNER_ENDPOINT: cap::CapPtr = 81;
+/// The grants service's: what the terminal asks it for a capability by.
+const GRANTS_ENDPOINT: cap::CapPtr = 79;
 /// The sealers: Settings' and the lock screen's, each with a key of its own
 /// in the secure core. 70 and up, clear of the pool's (66-69) and of the
 /// disk's (82-91, in `store`).
@@ -2111,6 +2116,8 @@ const LAUNCHER_SETTINGS_SEALER: cap::CapPtr = 8;
 const LAUNCHER_LOCK_SEALER: cap::CapPtr = 9;
 /// The runner's endpoint, handed with the files.
 const LAUNCHER_RUNNER_SLOT: cap::CapPtr = 10;
+/// The grants endpoint, handed to the terminal alone.
+const LAUNCHER_GRANTS_SLOT: cap::CapPtr = 11;
 
 fn desktop_check(name: &str, ok: bool) {
     check("desktop", name, ok);
@@ -2489,7 +2496,9 @@ extern "C" fn launcher() {
                     launcher::LOCK => Some(LAUNCHER_LOCK_SEALER),
                     _ => None,
                 };
-                match start_app(name, LAUNCHER_WINDOWS_SLOT, LAUNCHER_LOG_SLOT, launcher, files, shell, sealer) {
+                // Only the terminal may ask for more than it starts with.
+                let grants = (program == launcher::TERMINAL).then_some(LAUNCHER_GRANTS_SLOT);
+                match start_app(name, LAUNCHER_WINDOWS_SLOT, LAUNCHER_LOG_SLOT, launcher, files, shell, sealer, grants) {
                     Ok(_) => 0,
                     Err(error) => error.code(),
                 }
@@ -2519,6 +2528,7 @@ fn start_app(
     files_slot: Option<cap::CapPtr>,
     shell_slot: Option<cap::CapPtr>,
     sealer_slot: Option<cap::CapPtr>,
+    grants_slot: Option<cap::CapPtr>,
 ) -> Result<usize, cap::CapError> {
     use cap::{CapError, Object, Rights};
     use corrode_abi::app;
@@ -2541,6 +2551,10 @@ fn start_app(
     // To seal and open, not to pass on.
     if let Some(slot) = sealer_slot {
         cap::grant(id, slot, app::SEAL, Rights::READ_WRITE)?;
+    }
+    // To ask, not to pass on: only the terminal gets to ask for more.
+    if let Some(slot) = grants_slot {
+        cap::grant(id, slot, app::GRANTS, Rights::WRITE)?;
     }
     cap::issue_to(
         id,
@@ -2580,6 +2594,13 @@ fn start_desktop() {
         && cap::mint(
             0,
             RUNNER_ENDPOINT,
+            Object::Endpoint(ipc::Endpoint::new()),
+            Rights::ALL,
+        )
+        .is_ok()
+        && cap::mint(
+            0,
+            GRANTS_ENDPOINT,
             Object::Endpoint(ipc::Endpoint::new()),
             Rights::ALL,
         )
@@ -2627,6 +2648,7 @@ fn start_desktop() {
     let shell = task::spawn("shell", shell_server);
     let runner = task::spawn("runner", runner_server);
     let launcher_task = task::spawn("launcher", launcher);
+    let grants_task = task::spawn("grants", grants::service);
     let granted = server.is_some_and(|id| {
         cap::grant(id, WINDOWS_ENDPOINT, SERVICE_ENDPOINT_SLOT, Rights::READ).is_ok()
     }) && shell.is_some_and(|id| {
@@ -2644,6 +2666,9 @@ fn start_desktop() {
             && cap::grant(id, RUNNER_ENDPOINT, LAUNCHER_RUNNER_SLOT, Rights::ALL).is_ok()
             && cap::grant(id, SETTINGS_SEALER, LAUNCHER_SETTINGS_SEALER, Rights::ALL).is_ok()
             && cap::grant(id, LOCK_SEALER, LAUNCHER_LOCK_SEALER, Rights::ALL).is_ok()
+            && cap::grant(id, GRANTS_ENDPOINT, LAUNCHER_GRANTS_SLOT, Rights::ALL).is_ok()
+    }) && grants_task.is_some_and(|id| {
+        cap::grant(id, GRANTS_ENDPOINT, 0, Rights::READ).is_ok()
     });
     desktop_check("start the window server and the launcher", granted);
 
@@ -2655,7 +2680,8 @@ fn start_desktop() {
     if let Some(id) = server {
         WINDOW_SERVER.store(id, Ordering::Release);
     }
-    start_all(&[server, shell, runner, launcher_task]);
+    start_all(&[server, shell, runner, launcher_task, grants_task]);
+    grants::checks(GRANTS_ENDPOINT);
 }
 
 /// A passcode as `window::UNLOCK` and the change calls carry it.
@@ -2756,6 +2782,7 @@ fn start_panel() {
         WINDOWS_ENDPOINT,
         LOG_ENDPOINT,
         Some(LAUNCHER_ENDPOINT),
+        None,
         None,
         None,
         None,
