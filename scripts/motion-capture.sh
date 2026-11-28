@@ -4,7 +4,7 @@
 #
 #   motion-capture.sh SCENARIO OUTDIR FRAMES -- QEMU ARGS...
 #
-# Scenarios: open, close, minimize, restore, banner, switcher. Each drives the
+# Scenarios: open, close, minimize, restore, banner, banner-out, control. Each drives the
 # desktop to just before the motion, then asks QEMU for FRAMES screendumps
 # a few ms apart (back to back would hold QEMU's big lock and starve the guest). A screendump takes tens of milliseconds, so frames are not
 # evenly spaced; OUTDIR/times.txt says when each was written, in ms after the
@@ -35,6 +35,13 @@ drive() {
     restore)  terminal_from_dock; click; sleep 2.5
               echo "mouse_move -452 -654"; sleep 0.5; click; sleep 1.5
               echo "mouse_move 452 654"; sleep 0.5; echo "mouse_button 1"; sleep 0.05; echo "mouse_button 0"; dump ;;
+    banner)   terminal_from_dock; click; sleep 1.5
+              for key in n o t i f y spc b u i l d spc d o n e ret; do echo "sendkey $key"; sleep 0.1; done
+              sleep 0.12; dump ;;
+    banner-out) terminal_from_dock; click; sleep 1.5
+              for key in n o t i f y spc b u i l d spc d o n e ret; do echo "sendkey $key"; sleep 0.1; done
+              sleep 1.2; echo "mouse_move 230 -350"; sleep 0.2; echo "mouse_move 200 -340"; sleep 0.3
+              echo "mouse_button 1"; sleep 0.05; echo "mouse_button 0"; dump ;;
     *) echo "unknown scenario $scenario" >&2 ;;
     esac
     sleep 1; echo quit

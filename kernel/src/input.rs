@@ -420,6 +420,8 @@ struct Fading {
 
 /// Where a popover's top edge hangs: just under the menu bar.
 const POPOVER_TOP: i32 = 28 + 6;
+/// How far above its place a popover starts, to drop from the menu bar.
+const POPOVER_DROP: i32 = 10;
 
 /// Where `place`, `size` ends up when scaled to `percent` about `from`, then
 /// carried so that `from` is at `to`. A layer that `grows` scales; a stencil,
@@ -1492,7 +1494,7 @@ impl Desk {
         // opening Notification Center does on macOS.
         if popover {
             if let Some(banner) = &mut self.banner {
-                banner.dismiss(scene, &theme, now);
+                banner.dismiss(scene, now);
             }
         }
         // Nothing else is to be used while the screen is covered.
@@ -1584,7 +1586,9 @@ impl Desk {
             sizes: Vec::new(),
             fade_until: None,
         };
-        let rise = theme.ms(250);
+        let menu_open = crate::look::motion(Name::MenuOpen);
+        let menu_fade = crate::look::motion(Name::MenuFade);
+        let lock_in = crate::look::motion(Name::LockIn);
         // A window zooms in from a little smaller, about its own middle, as
         // a macOS window opens: every layer of it from the same point, on
         // the same curve, so they stay together. Glass, shadow and body grow
@@ -1628,25 +1632,18 @@ impl Desk {
                     layer.height = play(from_h, h);
                     continue;
                 }
-                if !docked && rise > 0 {
-                    layer.opacity =
-                        Animation::ease(now, rise, Fx::ZERO, Fx::from_int(255), Ease::Out);
-                    // A popover drops from the menu bar; a cover fades in
-                    // where it is; a window rises.
-                    let from = if popover {
-                        y - 10
-                    } else if cover {
-                        y
+                if !docked {
+                    // A popover drops from the menu bar as it fades in; a
+                    // cover fades in where it is.
+                    let (fade, drop) = if popover {
+                        (menu_fade, menu_open)
                     } else {
-                        y + 24
+                        (lock_in, Motion::Instant)
                     };
-                    layer.y = Animation::spring(
-                        now,
-                        Fx::from_int(from),
-                        Fx::from_int(y),
-                        corrode_render::anim::Velocity::ZERO,
-                        corrode_render::anim::Spring::SMOOTH,
-                    );
+                    layer.opacity = fade.play(now, Fx::ZERO, Fx::from_int(255));
+                    if popover {
+                        layer.y = drop.play(now, Fx::from_int(y - POPOVER_DROP), Fx::from_int(y));
+                    }
                 }
             }
         }
@@ -1899,8 +1896,7 @@ impl Desk {
             // A notification clicked goes away, and nothing under it hears.
             if let (Some(banner), Some(top)) = (&mut self.banner, top) {
                 if banner.contains(top) {
-                    let theme = self.theme;
-                    banner.dismiss(scene, &theme, now);
+                    banner.dismiss(scene, now);
                     println!("input      : notification dismissed");
                     return;
                 }
@@ -2133,7 +2129,11 @@ impl Desk {
             // A window shrinks a little and fades where it was, mirroring how
             // it opened; a docked one just goes.
             let close = crate::look::motion(Name::WindowClose);
-            let fade = crate::look::motion(Name::WindowCloseFade);
+            let fade = crate::look::motion(match (managed.popover, managed.cover) {
+                (true, _) => Name::MenuClose,
+                (_, true) => Name::LockOut,
+                _ => Name::WindowCloseFade,
+            });
             let animated = !managed.docked && !(close == Motion::Instant && fade == Motion::Instant);
             let chrome = !managed.docked && !managed.popover && !managed.cover;
             let layers: Vec<LayerId> = managed.layers().collect();
@@ -2383,7 +2383,7 @@ impl Desk {
     fn notifications<R: Renderer, const N: usize>(&mut self, renderer: &mut R, scene: &mut Scene<N>, now: u64) {
         let theme = self.theme;
         if let Some(banner) = &mut self.banner {
-            if !banner.tick(scene, &theme, now) {
+            if !banner.tick(scene, now) {
                 return;
             }
             if let Some(banner) = self.banner.take() {

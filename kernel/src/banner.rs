@@ -8,7 +8,8 @@
 
 use alloc::vec::Vec;
 
-use corrode_render::anim::{Animation, Ease, Fx, Spring, Velocity};
+use corrode_render::anim::{Animation, Fx};
+use corrode_render::motion::Name;
 use corrode_render::scene::{Layer, LayerId, Scene};
 use corrode_render::{Color, Rect};
 use corrode_theme::Theme;
@@ -19,9 +20,8 @@ const HEIGHT: u32 = 66;
 const MARGIN: i32 = 12;
 const TOP: i32 = 28 + 10;
 const PAD: i32 = 12;
-/// How long it stays, and how long it takes to go.
+/// How long it stays.
 const SHOWN_NS: u64 = 4_000_000_000;
-const LEAVING_MS: u32 = 280;
 
 pub struct Banner {
     layers: Vec<LayerId>,
@@ -83,18 +83,13 @@ impl Banner {
         text_layer.opacity = Animation::rest(Fx::from_int(200));
         add(scene, text_layer, text_x)?;
 
-        // In from beyond the right edge, on a spring.
+        // In from beyond the right edge, on a spring that overshoots a
+        // little and settles.
         let start = screen.width as i32 + 8;
-        let animate = theme.speed > 0;
+        let arrive = crate::look::motion(Name::BannerIn);
         for (id, offset) in layers.iter().zip(&offsets) {
-            if let (Some(layer), true) = (scene.layer_mut(*id), animate) {
-                layer.x = Animation::spring(
-                    now,
-                    Fx::from_int(start + offset),
-                    Fx::from_int(rest + offset),
-                    Velocity::ZERO,
-                    Spring::SMOOTH,
-                );
+            if let Some(layer) = scene.layer_mut(*id) {
+                layer.x = arrive.play(now, Fx::from_int(start + offset), Fx::from_int(rest + offset));
             }
         }
         Some(Banner {
@@ -107,30 +102,30 @@ impl Banner {
     }
 
     /// Start leaving now, if it has not already.
-    pub fn dismiss<const N: usize>(&mut self, scene: &mut Scene<N>, theme: &Theme, now: u64) {
+    pub fn dismiss<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64) {
         if self.gone_at.is_some() {
             return;
         }
-        let ms = theme.ms(LEAVING_MS);
+        // Away the way it came. A spring, re-aimed from wherever the banner
+        // is and however fast it is going, so one dismissed while still
+        // arriving turns round rather than jumps.
+        let leave = crate::look::motion(Name::BannerOut);
         let away = scene.screen().width as i32 + 8;
+        let mut gone = now;
         for (id, offset) in self.layers.iter().zip(&self.offsets) {
             if let Some(layer) = scene.layer_mut(*id) {
-                let from = layer.x.sample(now).value;
-                layer.x = if ms == 0 {
-                    Animation::rest(Fx::from_int(away + offset))
-                } else {
-                    Animation::ease(now, ms, from, Fx::from_int(away + offset), Ease::In)
-                };
+                layer.x = leave.retarget(&layer.x, now, Fx::from_int(away + offset));
+                gone = gone.max(layer.x.end_ns());
             }
         }
-        self.gone_at = Some(now + ms as u64 * 1_000_000);
+        self.gone_at = Some(gone);
     }
 
     /// Time passing: leave when its time is up. True once it has gone and
     /// can be taken down.
-    pub fn tick<const N: usize>(&mut self, scene: &mut Scene<N>, theme: &Theme, now: u64) -> bool {
+    pub fn tick<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64) -> bool {
         if now >= self.leave_at {
-            self.dismiss(scene, theme, now);
+            self.dismiss(scene, now);
         }
         self.gone_at.is_some_and(|at| now >= at)
     }

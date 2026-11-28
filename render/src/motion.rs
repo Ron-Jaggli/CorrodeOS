@@ -199,11 +199,25 @@ pub enum Name {
     DockLabel,
     /// The dot under a running program's icon lighting or going out.
     DockDot,
+    /// A popover (Control Center, a context menu) dropping from the menu bar.
+    MenuOpen,
+    /// Its opacity coming up.
+    MenuFade,
+    /// Its opacity going.
+    MenuClose,
+    /// A notification banner arriving from the right edge.
+    BannerIn,
+    /// ... and leaving the way it came, from wherever it is.
+    BannerOut,
+    /// The lock screen's cover coming up.
+    LockIn,
+    /// ... and going when the screen is unlocked.
+    LockOut,
 }
 
 impl Name {
     /// Every one, in the order the table holds them.
-    pub const ALL: [Name; 14] = [
+    pub const ALL: [Name; 21] = [
         Name::WindowOpen,
         Name::WindowFade,
         Name::WindowClose,
@@ -218,6 +232,13 @@ impl Name {
         Name::DockMagnify,
         Name::DockLabel,
         Name::DockDot,
+        Name::MenuOpen,
+        Name::MenuFade,
+        Name::MenuClose,
+        Name::BannerIn,
+        Name::BannerOut,
+        Name::LockIn,
+        Name::LockOut,
     ];
 
     /// The key `desktop.conf` uses, after `motion.`.
@@ -237,6 +258,13 @@ impl Name {
             Name::DockMagnify => "dock_magnify",
             Name::DockLabel => "dock_label",
             Name::DockDot => "dock_dot",
+            Name::MenuOpen => "menu_open",
+            Name::MenuFade => "menu_fade",
+            Name::MenuClose => "menu_close",
+            Name::BannerIn => "banner_in",
+            Name::BannerOut => "banner_out",
+            Name::LockIn => "lock_in",
+            Name::LockOut => "lock_out",
         }
     }
 
@@ -300,6 +328,26 @@ pub const DEFAULTS: [Motion; Name::ALL.len()] = [
     Motion::ease(120, Ease::Out),
     // DockDot: a dot lights or goes out without a flash.
     Motion::ease(180, Ease::Out),
+    // MenuOpen: the few pixels it drops from the menu bar, settling with a
+    // whisper of overshoot (0.6% of ten pixels is nothing; the damping is
+    // there so it does not stop dead).
+    Motion::spring(300, 85),
+    // MenuFade: up quickly, since someone is waiting for it.
+    Motion::ease(120, Ease::Out),
+    // MenuClose: gone faster than it came.
+    Motion::ease(100, Ease::Out),
+    // BannerIn: arrives, so overshoots a little (2.8% of 360 px is ten) and
+    // settles: it is seen to have landed.
+    Motion::spring(380, 75),
+    // BannerOut: leaves the way it came on a critically damped spring, which
+    // can be aimed from wherever the banner is, so one dismissed while still
+    // arriving turns round without a jump.
+    Motion::spring(240, 100),
+    // LockIn: the screen covers over; long enough to read as a change of
+    // state, short enough to be in the way of nothing.
+    Motion::ease(280, Ease::Out),
+    // LockOut: back to the desktop a little quicker.
+    Motion::ease(200, Ease::Out),
 ];
 
 /// The table, with whatever `desktop.conf` changed.
