@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         CorrodeOS has only ever run in QEMU and has no storage drivers, so no
-        device is supported yet. See [Porting to your device](../blob/main/README.md#porting-to-your-device)
+        device is supported yet. See [Porting to your device](https://github.com/Ron-Jaggli/CorrodeOS#porting-to-your-device)
         for what a port involves and on what terms. Ports are best-effort, and
         some devices can't be supported at all.
   - type: input
