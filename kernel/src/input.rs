@@ -1759,8 +1759,12 @@ impl Desk {
                 layer.color = if focused { button.color() } else { idle };
             }
         }
+        // The title and the shadow change on a short ease, from wherever
+        // they are (a window may be mid-fade): focus is felt, not flashed.
+        let (now, focus) = (crate::time::now_ns(), crate::look::motion(Name::Focus));
         if let Some(layer) = managed.title.and_then(|(id, ..)| scene.layer_mut(id)) {
-            layer.opacity = Animation::rest(Fx::from_int(if focused { 255 } else { 140 }));
+            let to = Fx::from_int(if focused { 255 } else { 140 });
+            layer.opacity = focus.play(now, layer.opacity.sample(now).value, to);
         }
         if let Some(layer) = managed.shadow.and_then(|id| scene.layer_mut(id)) {
             // Lighter on a light desktop, where a dark shadow is a smudge.
@@ -1771,7 +1775,7 @@ impl Desk {
                 (true, true, false) => 64,
                 (true, false, false) => 36,
             };
-            layer.opacity = Animation::rest(Fx::from_int(opacity));
+            layer.opacity = focus.play(now, layer.opacity.sample(now).value, Fx::from_int(opacity));
         }
     }
 

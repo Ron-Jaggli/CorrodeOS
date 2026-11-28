@@ -227,11 +227,13 @@ pub enum Name {
     PromptIn,
     /// ... and going once answered.
     PromptOut,
+    /// A window gaining or losing the keyboard: its title and shadow.
+    Focus,
 }
 
 impl Name {
     /// Every one, in the order the table holds them.
-    pub const ALL: [Name; 29] = [
+    pub const ALL: [Name; 30] = [
         Name::WindowOpen,
         Name::WindowFade,
         Name::WindowClose,
@@ -261,6 +263,7 @@ impl Name {
         Name::PromptFade,
         Name::PromptIn,
         Name::PromptOut,
+        Name::Focus,
     ];
 
     /// The key `desktop.conf` uses, after `motion.`.
@@ -295,6 +298,7 @@ impl Name {
             Name::PromptFade => "prompt_fade",
             Name::PromptIn => "prompt_in",
             Name::PromptOut => "prompt_out",
+            Name::Focus => "focus",
         }
     }
 
@@ -398,6 +402,9 @@ pub const DEFAULTS: [Motion; Name::ALL.len()] = [
     Motion::spring(300, 100),
     // PromptOut: once answered it goes quickly: the answer is already given.
     Motion::ease(120, Ease::Out),
+    // Focus: a window taking the keyboard brightens its title and deepens
+    // its shadow over a tenth of a second; it was a flash.
+    Motion::ease(110, Ease::Out),
 ];
 
 /// The table, with whatever `desktop.conf` changed.
