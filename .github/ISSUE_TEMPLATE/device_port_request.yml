@@ -1,0 +1,57 @@
+name: Device port request
+description: Ask whether CorrodeOS could run on a particular device.
+title: "Port request: <make and model>"
+labels: [port-request]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CorrodeOS has only ever run in QEMU and has no storage drivers, so no
+        device is supported yet. See [Porting to your device](../blob/main/README.md#porting-to-your-device)
+        for what a port involves and on what terms. Ports are best-effort, and
+        some devices can't be supported at all.
+  - type: input
+    id: make_model
+    attributes:
+      label: Make and model
+      description: Exactly as printed on the device or its box, with the year or revision if there is one.
+      placeholder: "Lenovo ThinkPad T480, 20L5"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Kind of install
+      options:
+        - Temporary, alongside the existing system
+        - Permanent, replacing the existing system
+        - Not sure yet
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU
+      description: CorrodeOS targets x86_64 only. Say so if the device is something else.
+  - type: dropdown
+    id: boot
+    attributes:
+      label: Firmware
+      options:
+        - UEFI
+        - Legacy BIOS
+        - Don't know
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware you would need working
+      description: Display, keyboard and mouse or touchpad, storage, network. A list of the PCI devices (`lspci -nn` on Linux) helps.
+  - type: checkboxes
+    id: understood
+    attributes:
+      label: Before you submit
+      options:
+        - label: I understand there is no storage driver or real-hardware support yet, and a port is not guaranteed.
+          required: true
+        - label: I understand a permanent install usually means unlocking the bootloader, which may wipe the device and void its warranty.
+          required: true
