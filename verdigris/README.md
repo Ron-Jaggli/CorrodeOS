@@ -8,13 +8,15 @@ hold, and it sees the real files through a pruned view: its own folder, plus
 whatever it was allowed. Everything else is absent, not denied.
 
 [DESIGN.md](DESIGN.md) is the design, with the decisions taken and the ones
-still open. CorrodeOS's PROGRESS.md (sections 73 to 97 onward) is the log of
+still open. CorrodeOS's PROGRESS.md (sections 73 to 100) is the log of
 how it was built.
 
 ## What runs today
 
 Console programs, including C programs compiled the ordinary way by
-mingw-w64's gcc (`verdigris/c/hello.c`, a test program). A program
+mingw-w64's gcc: `verdigris/c` holds six, test programs only, and five of
+them check themselves (arguments and exit codes, printf, the heap under
+load, reading files, string.h and stdlib.h), 145 checks that all pass. A program
 loads, is moved if it was linked elsewhere, has its imports bound by the
 kernel, and starts in kernel32 as on Windows: its TLS callbacks run, then
 its entry, and what that returns is its exit code. It runs in ring 3 seeing
@@ -24,15 +26,18 @@ does, is stopped if it runs past 10 s, and is told how it ended.
 - **kernel32**: start-up, files through the view (`CreateFileW`,
   `ReadFile`, `FindFirstFileW` and the rest), standard output, the command
   line, the process heap, thread-local slots, critical sections and
-  semaphores (for one thread), UTF-8 code-page conversion, `Sleep` and the
-  performance counter. 42 functions.
+  semaphores (for one thread), UTF-8 code-page conversion, `Sleep`, the
+  performance counter and the wall clock, the program's own module and
+  name. 48 functions.
 - **msvcrt**, in Rust: what a mingw-built program's start-up and a console
   program use: `__getmainargs` (Microsoft's argument rules), `_initterm`,
-  `atexit`/`exit`, the standard streams, the `printf` family (its own
-  formatter), `malloc`/`free`, strings, the C locale. 53 functions and
-  variables.
-- **Not yet**: threads, exceptions (a fault ends the program), other DLLs
-  and `LoadLibrary`, writing files, `stdin`, wildcard arguments, windows.
+  `atexit`/`exit`, the standard streams, reading files (`fopen`, `fgets`,
+  `fread`, ...), the `printf` family (its own formatter), `malloc`/`free`,
+  string.h, `strtol`, `qsort`, `rand`, ctype, `time`, the C locale. 83
+  functions and 4 variables.
+- **Not yet**: threads (designed in [THREADS.md](THREADS.md), not built),
+  exceptions (a fault ends the program), other DLLs and `LoadLibrary`,
+  writing files, `stdin`, an environment, wildcard arguments, windows.
 
 From the CorrodeOS terminal: `win /programs/c/hello.exe one "two three"`,
 or `win /programs/dir/dir.exe`. In Files, select a `.exe` and press
@@ -52,7 +57,9 @@ verdigris/
   kernel32/        Verdigris's kernel32, in Rust (a CorrodeOS image at a
                    fixed address carrying an export table, not a PE DLL yet)
   dir/             dir.exe, a test program built by rustc and rust-lld
-  c/               hello.c, a test program built by mingw-w64's gcc
+  c/               C test programs built by mingw-w64's gcc: hello.c and
+                   the self-checking corpus (check.h, lines.txt)
+  crt-tests/       host tests for kernel32's formatter and argument split
   scripts/         the other test programs: hello.exe and console.exe written
                    byte by byte, reader/spin/fault.exe assembled by GNU as,
                    and dir-exe.sh
@@ -86,7 +93,7 @@ Everything goes through CorrodeOS's `./corrode`:
 ```sh
 ./corrode test       # host tests, corrode-pe and corrode-view among them
 ./corrode pe-test    # boot: phases 1-3, the kernel's checks and reader.exe
-./corrode win-test   # boot: `win` in the terminal, nine runs, four programs
+./corrode win-test   # boot: `win` in the terminal, every test program
 ./corrode files-run-test
 ```
 

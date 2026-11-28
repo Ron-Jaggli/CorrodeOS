@@ -3508,6 +3508,252 @@ over `verdigris/`, `pe/`, `user/fileview`, `corrode_rt::win` and about
 would make it one subtree that needs only CorrodeOS's `abi` and `rt`.
 It cannot leave CorrodeOS: it speaks CorrodeOS's IPC and capabilities.
 
+## 98. Task 19's suite, finished; Verdigris in one subtree
+
+**The suite task 19 left half run** (section 96: virtio stopped at 70 of
+95) was run again whole on the committed `vault` (acd28c4), each serial
+log kept: 95 checks PASS on each GPU, none FAIL, every boot's
+self-checks PASS, no unhandled trap.
+
+**One subtree.** Everything that is Verdigris's own now sits under
+`verdigris/` (DESIGN.md's section-97 plan):
+
+- `pe/` moves to `verdigris/pe`, `user/fileview/` to `verdigris/fileview`,
+  and the scripts that write the test programs to `verdigris/scripts`.
+- The kernel's Verdigris code (about 500 lines of main.rs: the phase 1-3
+  boot checks, `start_windows`, `window::RUN`'s `run_windows`, the
+  watcher) moves to `kernel/src/verdigris.rs`.
+- `verdigris/README.md` says what runs, the layout, what stays in
+  CorrodeOS (the PE half of the loader in `task/user.rs`, the abi, the run
+  protocol in `corrode_rt::win`), and why it can be a folder of its own but
+  not a project of its own: it speaks CorrodeOS's IPC and capabilities.
+
+- **Choice:** the PE loader stays in `task/user.rs`, beside the ELF one,
+  with which it shares building an image.
+- **Choice:** `orphan_checks` is called from main beside
+  `verdigris::checks`, not from the end of `console_checks`. Before, an
+  early return in Verdigris's checks skipped the IPC ones.
+- Verified: the whole suite on both GPUs, 95 checks PASS on each, none
+  FAIL, no unhandled trap. Two boots (std passcode-test, virtio
+  resize-test) each failed one self-check, the PIT clock check section 92
+  saw flip under host load; the suite ran beside the C runtime's builds.
+  Both reran clean alone, every self-check PASS. `./corrode test` and
+  clippy unchanged (the move renames, it adds nothing).
+
+## 99. Verdigris: a C runtime, and a normally compiled C program runs
+
+`verdigris/c/hello.c` is an ordinary C console program, compiled by
+mingw-w64's gcc with `-O2` and nothing else. It imports 20 kernel32
+functions and 36 of msvcrt's, starts through mingw's own start-up code
+(linked into it), and runs under `win`:
+
+```
+win: hello.exe: hello from C: 3 arguments
+win: hello.exe: argv[0] = [C:\hello.exe]
+win: hello.exe: argv[1] = [one]
+win: hello.exe: argv[2] = [two three]
+win: hello.exe: printf:    42|-7   |003.1|beef|ok
+win: hello.exe: fprintf: +7 4000000000 0002.500 1.234568e+04 0.0001 Z    ab xy %
+win: hello.exe: heap: malloc and free, calloc zeroed yes, last byte 64
+win: hello.exe: thread-local: 42
+win: hello.exe: atexit ran
+win: hello.exe ended after 9 lines, exit code 2
+```
+
+The runtime is Rust; C is only the test program (the owner's rule: the
+system stays Rust, other languages only to test Verdigris).
+
+- **msvcrt.dll** is Verdigris's own, exported from the same image as
+  kernel32 (`verdigris/kernel32/src/msvcrt.rs`, `format.rs`): start-up
+  (`__getmainargs` splitting the command line by Microsoft's rules,
+  `_initterm`, `_onexit`/`atexit`, `exit`, `_cexit`, `_amsg_exit`,
+  `abort`), the standard streams (`__iob_func`, `fputc`, `fwrite`, `puts`,
+  ...), the `printf` family with its own formatter, `malloc`/`calloc`/
+  `realloc`/`free`, strings, and the "C" locale. The varargs entries are
+  four instructions of inline asm each: they store the register arguments
+  in the caller's home space, which makes every argument one slot in a row,
+  a `va_list`. `%n` is skipped, as Microsoft's runtime does by default.
+- **kernel32** (`process.rs`) gains a start routine: the kernel starts
+  every Windows program there, as Windows starts every program in its
+  loader. It runs the program's TLS callbacks, then its entry, and what the
+  entry returns is the exit code. Also the process heap, thread-local
+  slots, critical sections and semaphores (correct for one thread),
+  `MultiByteToWideChar`/`WideCharToMultiByte`, `GetStartupInfoA`,
+  `SetUnhandledExceptionFilter` (kept, never called), `Sleep`, the
+  performance counter. `VirtualQuery` and `VirtualProtect` fail, truthfully:
+  there is no call to ask, and protections never change in ring 3. 42
+  kernel32 functions in all, 53 msvcrt functions and variables.
+- **The TEB and PEB** (DESIGN.md's third open decision, taken here). Each
+  Windows program's space has a TEB (two pages) and a PEB (one) at
+  `verdigris::TEB`. The kernel writes their fields (stack bounds, `Self`,
+  the PEB's address, the image base, the TLS vector) before mapping them,
+  as it writes import slots. Each task keeps a GS base, written to
+  `IA32_GS_BASE` on every switch: the TEB for a Windows program, 0 for
+  everything else. mingw's start-up reads `gs:[0x30]` in its first lines,
+  as MSVC's does.
+- **Thread-local storage**: corrode-pe reads the TLS directory instead of
+  refusing it, checks it whole (template inside the file's sections, at
+  most 64 KiB, index slot inside the image and zero, callbacks inside and
+  aligned), and the kernel makes the TLS block from the template.
+- **The heap**: each Windows program now holds a pool capability
+  (`verdigris::POOL`, a budget of 4096 pages, none taken until used).
+  `corrode_rt::heap::on_empty` lets a program grow its heap when an
+  allocation finds no room. kernel32 sets it, so Rust's allocations and
+  C's grow alike. reader.exe's boot check now counts 4 capabilities.
+- **corrode-pe**: up to 32 sections (mingw writes 10, 19 with debug
+  information), 4096 imports and 64 DLLs. Imports are read on demand
+  rather than kept in the `Pe`, which lives on kernel stacks (section 85's
+  double fault was its 64-entry array). Host tests: the new limits, TLS
+  read, eight ways a TLS directory lies, 20 000 random damages to one; 359
+  in all.
+- **The build image** gains `gcc-mingw-w64-x86-64-win32`, one layer added
+  last; every earlier layer came from the cache, Limine included. Rebuild
+  it with `podman build -t corrode-dev docker/`.
+- **win-test** runs hello.exe with `one "two three"` and with nothing, and
+  scores two lines more: argc, argv and the exit code; the runtime's
+  output, allocation, TLS and atexit on both runs.
+
+Found on the way:
+
+- **A stack overflow at start.** kernel32's own Rust (`Vec`, `String`)
+  allocated through the runtime's allocator, which never grew the heap, so
+  the first allocation failed and the panic path overflowed the stack.
+  Fixed by `on_empty`, above.
+- **mingw's `__thread` is emulated TLS** (libgcc's emutls), which takes a
+  lock made of Win32 semaphores, so `CreateSemaphoreW`, `ReleaseSemaphore`
+  and `WaitForSingleObject` were needed for a C program's first
+  thread-local variable.
+
+- **Choice:** Verdigris's own msvcrt, in Rust, rather than Wine's (DESIGN.md
+  section 5). Wine's needs real PE DLL loading and an ntdll under it; this
+  needs neither, and the owner wants the system Rust. Wine's can still
+  replace it later.
+- **Choice:** the ANSI code page is UTF-8 (65001), as Windows lets a
+  program choose. Arguments, `_acmdln` and the code-page calls all agree.
+- **Choice:** the program starts in kernel32, not at its own entry, so its
+  TLS callbacks run first and a return from the entry is an exit, as on
+  Windows. Before, a program that returned faulted.
+- **Choice:** the GS base is written on every switch, never skipped as
+  unchanged. A program can zero its own by loading a selector, and another
+  program using the same TEB address must still find its own.
+- **Open:** no threads, so the critical sections and semaphores are right
+  for one thread only. Exceptions still end the program, so
+  `__C_specific_handler` and the unhandled-exception filter are never
+  called. Wildcards in arguments are not expanded.
+- Verified: SUITE_CRT.
+
+## 100. Verdigris: the C corpus, stdio reading, libc, the wall clock
+
+Two workers this time: the main chat (the runtime's stdio, the kernel's
+part, the Makefile, the suites) and a fork (the C corpus, libc, the host
+tests, the threads design), splitting by file and merging by cherry-pick.
+
+**Five C test programs** in `verdigris/c` (C, test programs only), each
+checking itself against values written by hand, printing `NAME: N of N
+checks passed`, and exiting with its number of failures. win-test runs
+them all and scores each:
+
+| program | checks | what |
+|---|---|---|
+| args.exe | 9 + 2 | Windows' whole quoting rule through the terminal and `__getmainargs`: an empty argument, `a\"b`, `C:\dir name\`, quotes inside; exit code 7 from the last argument |
+| printf.exe | 57 | `%d %i %u %x %X %o %c %s %p %e %E %f %g %G %%` with flags, widths, precision, `*`, `hh h ll I64` |
+| heap.exe | 12 | 2000 blocks of 1 to 4000 bytes, realloc both ways, calloc, 1 and 4 MiB (past the first piece), freed memory used again |
+| files.exe | 20 | `fopen fgets fgetc fread feof fclose` through the view; a hidden file fails as a missing one, `ENOENT` and the same text; opening to write fails |
+| strings.exe | 45 | string.h, `strtol`/`strtoul` with `ERANGE`, `atoi`, `qsort`/`bsearch`, `snprintf` truncation and `snprintf(NULL, 0)`, ctype, `getenv`, `rand`, `time`, `clock` |
+
+They are built with `__USE_MINGW_ANSI_STDIO=0`, so `printf` and the rest
+are msvcrt's and not mingw's own, and `-fno-builtin`, so gcc does not work
+string calls out itself; otherwise those checks would never reach the
+runtime.
+
+- **stdio reading** (`kernel32/src/stdio.rs`): `fopen` read-only, `fgets`,
+  `fgetc`, `fread`, `feof`, `ferror`, `fclose`, a 512-byte buffer per
+  stream filled from the view; text mode drops a carriage return before a
+  line feed.
+- **libc** (`libc.rs`, the fork's): strings, `strtol`/`strtoul`/`atoi`,
+  `qsort`/`bsearch`, `rand`/`srand`, `getenv`, ctype, `_time64`, `clock`,
+  `_vscprintf`. **system.rs**: `GetModuleHandleW/A`, `GetModuleFileNameW`,
+  `GetEnvironmentVariableW`, `GetFileType`, `GetSystemTimeAsFileTime`.
+  48 kernel32 functions and 83 msvcrt functions (and 4 variables) in all.
+- **The wall clock** reaches a program with no new system call: the
+  kernel writes `rtc::anchor`'s pair (Unix seconds, and the monotonic
+  nanoseconds at that second) into the PEB page at load,
+  `verdigris::WALL_UNIX` and `WALL_AT`. `time()` and
+  `GetSystemTimeAsFileTime` add the monotonic time since.
+- **Host tests for the runtime** (`verdigris/crt-tests`): format.rs and
+  text.rs (the command-line split, moved out of msvcrt.rs unchanged) built
+  by `#[path]` as a host library, so what is tested is what runs: 64
+  printf cases, 21 command lines, strtol's edges, 40 000 random inputs
+  that must not panic. `./corrode test`: 370 passed.
+- **The terminal's Windows quoting** follows the full rule (the fork's
+  10d9151): n backslashes before a quote become 2n+1, at the end of a
+  quoted argument 2n. This closes section 88's open item; args.exe proves
+  it on a real C runtime.
+
+Found on the way:
+
+- **The suite on ac9bec4 failed two tests on both GPUs, neither a fault.**
+  hello.exe kept its debug information, so the sealed root grew from 60
+  to 310 KiB and rekey-test's fixed waits fell short; programs are now
+  stripped (`-s`). And `/programs/c` sorts before `dir`, so
+  files-run-test's keys opened it; the test steps one further.
+- **fwrite of nothing returned its count**, found by the fork's stdout.c;
+  it returns 0 now.
+- **The owner's music stuttered** while two suites ran at once: Cider was
+  unpinned and landed on a core beside a test VM. Cider and the audio
+  stack are now pinned to cores 7 and 15, kept free of builds, and one
+  suite runs at a time.
+- **A `cargo fmt` over the kernel** rewrote 20 files, among them the
+  owner's uncommitted input.rs. Restored: the other files from HEAD,
+  input.rs by a three-way merge (base = HEAD formatted, ours = HEAD,
+  theirs = the formatted file), leaving exactly the owner's 12-line
+  change. The code is formatted by hand; no formatter is run over it.
+
+- **Choice:** stdio streams are read-only, since a view can't be written:
+  `w`, `a` and `+` fail with `EACCES`, as Windows' runtime fails on a
+  read-only file.
+- **Choice:** `long` is 32 bits, as on Windows: `strtol` clamps to 2^31
+  with `ERANGE`; `strtoul("-1")` is `ULONG_MAX` with no error.
+- **Choice:** `qsort` is a heapsort in place: no allocation, and a
+  comparison that is no consistent order cannot make it panic.
+- **Choice:** `rand` is msvcrt's own generator (x * 214013 + 2531011, bits
+  16 to 30, seed 1), so a seed gives the sequence Windows gives.
+- **Choice:** ctype is the "C" locale: ASCII classes, above 127 and `EOF`
+  in none.
+- **Choice:** the wall clock is given at start in the PEB, not asked for:
+  no new call, and a program can't learn anything a native one couldn't.
+  Without a clock it is 1970 plus the time since boot.
+- **Choice:** `clock()` counts real milliseconds from its first call, as
+  msvcrt's counts real time from start.
+- **Choice:** `GetModuleHandle` finds only the program; kernel32 and
+  msvcrt are not PE images here. `GetModuleFileNameW` is argv[0] as a
+  `C:\` path. No environment: `getenv` is NULL, and
+  `GetEnvironmentVariableW` fails with 203.
+- **Choice:** the corpus stays in C (test programs), compiled at build
+  time from source, never checked in as binaries.
+
+**A review** (the fork's, read-only, of everything since acd28c4) found
+no memory-safety bug in the new kernel code and no overflow a hostile PE
+can reach in the new parsing. It did find seven real issues, all fixed:
+
+- kernel32 (6af22f8): the heap could refuse `malloc(100)` with 9.7 MiB
+  of its budget unspent (each piece had to double the last); it now grows
+  into what is left. `HeapReAlloc` ignored `HEAP_REALLOC_IN_PLACE_ONLY`
+  and could move the block. `_vsnprintf` returned -1 for output that fit
+  exactly. `feof` came one byte early after a final carriage return.
+- The loader (LOADER_COMMIT): every page re-walked the whole relocation
+  and fixup lists, so a large hostile PE could hold the kernel for
+  billions of steps (the 10 s watchdog does not cover loading). The stack
+  was 128 KiB where Windows gives 1 MiB. A failed load leaked its page
+  tables and frames.
+- The log server glued pieces onto a long line's end after dropping one
+  (e15c96f); it now cuts the overflowing piece and stops.
+- DESIGN.md gains a constraint: the kernel must not move to `swapgs` with
+  a per-CPU block at `gs:[0]` without keeping the user's base.
+- stdout.c, the sixth corpus program (16 checks), and threads.c, the test
+  for THREADS.md's step 5 (built, not staged), are the fork's.
+- Verified: SUITE_CORPUS.
+
 ## 101. `grant`, `revoke`, `ps`, `kill`, `lspci`, `dmesg`: a prompt no program can answer
 
 The docs under `root/docs/` promised a capability-scoped `grant` and the

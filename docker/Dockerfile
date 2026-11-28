@@ -33,5 +33,5 @@ WORKDIR /src
 # programs import from msvcrt.dll as most mingw-built programs do. Its own
 # layer, last, so adding it rebuilt nothing above it.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc-mingw-w64-x86-64-win32 \
+        gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 \
     && rm -rf /var/lib/apt/lists/*

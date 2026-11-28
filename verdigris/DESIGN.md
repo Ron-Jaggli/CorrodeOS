@@ -476,7 +476,18 @@ taken here, and none is needed for phases 1 and 2:
 1. Parse PEs from the person's files in the kernel, or in a ring 3
    loader service with a spawn-from-plan capability (section 1).
 2. Ring 3 threads: a task sharing another's address space (section 2).
-3. A per-task user GS base, for the TEB (section 2).
+   A full design, not taken, is in [THREADS.md](THREADS.md).
+3. ~~A per-task user GS base, for the TEB (section 2).~~ **Taken in
+   PROGRESS section 99**, as the brief to decide everything asked: each
+   task keeps a GS base, written to `IA32_GS_BASE` on every switch (0
+   for every task but a Windows program's). The kernel never uses GS and
+   `CR4.FSGSBASE` stays off, so ring 3 still can't set its own base, and
+   no kernel path reads through GS. The owner may still undo it; nothing
+   else rests on it but the TEB.
+   **A constraint it sets:** the kernel must not move to `swapgs` with a
+   per-CPU block at `gs:[0]` (`arch/x86_64/cpu.rs` mentions one as a
+   possibility) without saving and restoring the user's base around it,
+   or every Windows program loses its TEB.
 4. Delivering a ring 3 fault to the task that caused it (section 2).
 5. Whether ring 3 may ever create executable memory (JIT) (section 2).
 6. Mapping DLL images at run time (`LoadLibrary` after start), and from
