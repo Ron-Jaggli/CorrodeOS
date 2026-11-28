@@ -418,6 +418,11 @@ struct Fading {
     on_top: bool,
 }
 
+/// How far below its place the search field starts, to rise into it.
+const SPOTLIGHT_LIFT: i32 = 8;
+/// And the permission prompt.
+const PROMPT_LIFT: i32 = 14;
+
 /// Where a popover's top edge hangs: just under the menu bar.
 const POPOVER_TOP: i32 = 28 + 6;
 /// How far above its place a popover starts, to drop from the menu bar.
@@ -431,6 +436,38 @@ fn zoomed(place: i32, size: i32, from: i32, to: i32, grows: bool, percent: i32) 
     match grows {
         true => (to + (place - from) * percent / 100, size * percent / 100),
         false => (to + (place + size / 2 - from) * percent / 100 - size / 2, size),
+    }
+}
+
+/// A panel put away, still on the glass while it fades.
+struct Leaving {
+    layers: Vec<LayerId>,
+    /// When the last of its formulas ends: nothing is painted after.
+    until: u64,
+    /// Atlas slots to give back once it is gone, not before: the stencils
+    /// are still being drawn from.
+    slots: Vec<usize>,
+}
+
+/// Bring `ids` up together: each fades from nothing to the opacity it was
+/// given, and rises from `lift` pixels below its place on `rise`.
+fn appear<const N: usize>(
+    scene: &mut Scene<N>,
+    ids: impl Iterator<Item = LayerId>,
+    fade: Motion,
+    rise: Motion,
+    lift: i32,
+    now: u64,
+) {
+    for id in ids {
+        let Some(layer) = scene.layer_mut(id) else {
+            continue;
+        };
+        layer.opacity = fade.play(now, Fx::ZERO, layer.opacity.target());
+        if lift != 0 {
+            let place = layer.y.target();
+            layer.y = rise.play(now, Fx::from_int(place.round() + lift), place);
+        }
     }
 }
 
@@ -892,6 +929,8 @@ pub struct Desk {
     /// slot, when the fade ends, and whether it stays above everything (a
     /// cover does, so the lock screen does not sink under the dock).
     fading: Vec<Fading>,
+    /// Panels (search, the permission prompt) fading away.
+    leaving: Vec<Leaving>,
     /// What docked windows were last told has the keyboard.
     announced: Option<String>,
     /// Whether the renderer can be shown a surface again at a new size.
@@ -1003,6 +1042,7 @@ impl Desk {
             placed: 0,
             closed: Vec::new(),
             fading: Vec::new(),
+            leaving: Vec::new(),
             announced: None,
             can_resize: false,
             resized: Vec::new(),
@@ -1097,7 +1137,7 @@ impl Desk {
                 // window hears one. Escape is Deny; nothing allows.
                 Event::Key { key, pressed, .. } if self.prompt.is_some() => {
                     if pressed && key == KEY_ESCAPE {
-                        self.finish_prompt(scene, crate::prompt::Decision::Deny);
+                        self.finish_prompt(scene, crate::prompt::Decision::Deny, now);
                     }
                 }
                 // While the screen is covered, the cover has every key.
@@ -1146,15 +1186,25 @@ impl Desk {
                     modifiers,
                     ..
                 } if modifiers & ALT != 0 => match self.spotlight.take() {
-                    Some(spotlight) => spotlight.close(scene),
+                    Some(spotlight) => self.put_away_spotlight(scene, spotlight, now),
                     None => {
                         self.spotlight = crate::spotlight::Spotlight::open(
                             renderer,
                             scene,
                             &self.theme,
                             self.dock.as_ref(),
-                            now,
                         );
+                        if let Some(spotlight) = &self.spotlight {
+                            let ids: Vec<LayerId> = spotlight.layers().collect();
+                            appear(
+                                scene,
+                                ids.into_iter(),
+                                crate::look::motion(Name::SpotlightIn),
+                                crate::look::motion(Name::SpotlightRise),
+                                SPOTLIGHT_LIFT,
+                                now,
+                            );
+                        }
                         match self.spotlight {
                             Some(_) => println!("desktop    : search up"),
                             None => println!("desktop    : no dock to search"),
@@ -1500,7 +1550,8 @@ impl Desk {
         // Nothing else is to be used while the screen is covered.
         if cover {
             if let Some(spotlight) = self.spotlight.take() {
-                spotlight.close(scene);
+                let ids: Vec<LayerId> = spotlight.layers().collect();
+                self.put_away(scene, ids, &[], Motion::Instant, now);
             }
             if let Some(switcher) = self.switcher.take() {
                 switcher.close(scene);
@@ -2087,6 +2138,36 @@ impl Desk {
         self.restack(scene);
     }
 
+    fn put_away_spotlight<const N: usize>(&mut self, scene: &mut Scene<N>, spotlight: crate::spotlight::Spotlight, now: u64) {
+        let ids: Vec<LayerId> = spotlight.layers().collect();
+        self.put_away(scene, ids, &[], crate::look::motion(Name::SpotlightOut), now);
+    }
+
+    /// Take `layers` down: they fade on `fade` and go when it ends, and the
+    /// atlas `slots` are given back then. Without animation, now.
+    fn put_away<const N: usize>(&mut self, scene: &mut Scene<N>, layers: Vec<LayerId>, slots: &[usize], fade: Motion, now: u64) {
+        let mut until = now;
+        if fade != Motion::Instant {
+            for id in &layers {
+                if let Some(layer) = scene.layer_mut(*id) {
+                    let from = layer.opacity.sample(now).value;
+                    layer.opacity = fade.play(now, from, Fx::ZERO);
+                    until = until.max(layer.end_ns());
+                }
+            }
+        }
+        if until > now {
+            self.leaving.push(Leaving { layers, until, slots: slots.to_vec() });
+        } else {
+            for id in layers {
+                scene.remove(id);
+            }
+            for slot in slots {
+                self.titles &= !(1 << slot);
+            }
+        }
+    }
+
     /// Take away the windows whose programs have finished: exited, perhaps
     /// because their close button was clicked, or stopped for a fault.
     fn forget_abandoned<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64) {
@@ -2106,6 +2187,18 @@ impl Desk {
             self.closed.push(fading.surface);
         }
         self.fading = kept;
+        for leaving in core::mem::take(&mut self.leaving) {
+            if now < leaving.until {
+                self.leaving.push(leaving);
+                continue;
+            }
+            for id in leaving.layers {
+                scene.remove(id);
+            }
+            for slot in leaving.slots {
+                self.titles &= !(1 << slot);
+            }
+        }
         // Frames given all of a window for a fade, back to the bar and a
         // radius once it is over.
         let radius = self.theme.radius as u32;
@@ -2244,7 +2337,11 @@ impl Desk {
             .collect();
         let picked = if back { order.len() - 1 } else { 1 };
         self.switcher =
-            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked, now);
+            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked);
+        if let Some(switcher) = &self.switcher {
+            let ids: Vec<LayerId> = switcher.layers().collect();
+            appear(scene, ids.into_iter(), crate::look::motion(Name::SwitcherIn), Motion::Instant, 0, now);
+        }
         match &self.switcher {
             Some(_) => println!("desktop    : switcher up, {} windows", order.len()),
             // No room in the scene for it: just go to the pick.
@@ -2263,9 +2360,9 @@ impl Desk {
         if let Some(prompt) = &self.prompt {
             // The screen locked under it, or nobody is waiting any more.
             if locked || crate::prompt::withdrawn(prompt.seq) {
-                self.finish_prompt(scene, crate::prompt::Decision::Deny);
+                self.finish_prompt(scene, crate::prompt::Decision::Deny, now);
             } else if let Some(decision) = prompt.tick(now) {
-                self.finish_prompt(scene, decision);
+                self.finish_prompt(scene, decision, now);
             }
             return;
         }
@@ -2319,6 +2416,14 @@ impl Desk {
         let theme = self.theme;
         match crate::prompt::Prompt::show(scene, &theme, seq, texts, now) {
             Some(prompt) => {
+                // The screen dims as the card rises into place.
+                let fade = crate::look::motion(Name::PromptFade);
+                let mut ids = prompt.layers();
+                if let Some(dim) = ids.next() {
+                    appear(scene, [dim].into_iter(), fade, Motion::Instant, 0, now);
+                }
+                let rest: Vec<LayerId> = ids.collect();
+                appear(scene, rest.into_iter(), fade, crate::look::motion(Name::PromptIn), PROMPT_LIFT, now);
                 // Nothing under it keeps hold of the pointer.
                 if let Some((index, _, _)) = self.drag.take() {
                     self.end_snap(scene, index, now);
@@ -2362,20 +2467,19 @@ impl Desk {
             .as_mut()
             .and_then(|prompt| prompt.pointer(self.at, before, buttons, now));
         if let Some(decision) = decision {
-            self.finish_prompt(scene, decision);
+            self.finish_prompt(scene, decision, now);
         }
     }
 
     /// The prompt is answered, or given up: take it down, give back the
     /// atlas room, and tell the service.
-    fn finish_prompt<const N: usize>(&mut self, scene: &mut Scene<N>, decision: crate::prompt::Decision) {
+    fn finish_prompt<const N: usize>(&mut self, scene: &mut Scene<N>, decision: crate::prompt::Decision, now: u64) {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
         let seq = prompt.seq;
-        for slot in prompt.close(scene) {
-            self.titles &= !(1 << slot);
-        }
+        let (layers, slots) = prompt.into_parts();
+        self.put_away(scene, layers, &slots, crate::look::motion(Name::PromptOut), now);
         println!("desktop    : permission prompt answered: {decision:?}");
         crate::prompt::answer(seq, decision);
     }
@@ -2485,7 +2589,7 @@ impl Desk {
         match key {
             KEY_ESCAPE => {
                 if let Some(spotlight) = self.spotlight.take() {
-                    spotlight.close(scene);
+                    self.put_away_spotlight(scene, spotlight, now);
                 }
             }
             KEY_UP | KEY_DOWN => spotlight.pick(scene, key == KEY_UP),
@@ -2493,7 +2597,7 @@ impl Desk {
             KEY_ENTER => {
                 let (picked, query) = (spotlight.picked(), String::from(spotlight.query()));
                 if let Some(spotlight) = self.spotlight.take() {
-                    spotlight.close(scene);
+                    self.put_away_spotlight(scene, spotlight, now);
                 }
                 let (app, dock) = match (picked, &self.dock) {
                     (Some(crate::spotlight::Hit::App(app)), Some(dock)) => (app, dock),

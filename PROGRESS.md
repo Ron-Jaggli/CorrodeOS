@@ -4027,16 +4027,29 @@ frame path. Motion is a formula sampled by whoever paints, not a service that
 steps it. A frame that changes nothing writes nothing, and a screen where
 nothing moves wakes nobody."
 
-1. [ ] Audit of every desktop motion and the baseline `perf-test`
-2. [ ] The motion table (`render::motion`), parsed from desktop.conf, host tests against floating-point references
-3. [ ] Windows: open, close, minimise/restore toward the dock icon, focus change
-4. [ ] Dock: bounce as a kick, magnify, running dots
-5. [ ] Menus, popovers, banners
-6. [ ] Alt+Tab, Alt+Space, the lock screen, the permission prompt
+1. [x] Audit of every desktop motion and the baseline `perf-test`
+2. [x] The motion table (`render::motion`), parsed from desktop.conf, host tests against floating-point references
+3. [x] Windows: open, close, minimise/restore toward the dock icon, focus change
+4. [x] Dock: bounce as a kick, magnify, running dots
+5. [x] Menus, popovers, banners
+6. [x] Alt+Tab, Alt+Space, the lock screen, the permission prompt
 7. [ ] Polish: menu bar, dock, window chrome, prompt, lock screen, About
 8. [ ] Before/after captures (`screenshot`, `demo-capture`) and the GIF
 9. [ ] PROGRESS.md section and README
 10. [ ] Final full suite, report
+
+Done so far (each its own commit; ran `./corrode test` and `iso` each time):
+- table: render/src/motion.rs, 29 rows, read from desktop.conf (`motion.NAME = ...`)
+  by corrode-theme-free parsing in `Motions::parse`, held by kernel/src/look.rs.
+- windows: zoom-test, fade-test, minimize-test, snap-test pass.
+- dock: dock-test, magnify-test, dock-menu-test, magnify-setting-test, dock-windows-test pass.
+- popovers/banners/lock: notify, grow, control, lock, history, menu tests pass.
+- switcher/search/prompt: switcher-test, search-test, prompt-test, lock-test pass.
+- Choice: `demo-capture` and scripts/demo-gif.sh do not exist in this tree;
+  scripts/motion-capture.sh + motion-gif.sh (`./corrode motion-capture
+  SCENARIO=open`) take real QEMU screendumps instead.
+- Choice: fade-test sets `motion.window_close = instant` so its measured strip
+  does not move.
 
 Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
 see the Audit in the numbered section when written.

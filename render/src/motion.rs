@@ -213,11 +213,25 @@ pub enum Name {
     LockIn,
     /// ... and going when the screen is unlocked.
     LockOut,
+    /// Alt+Tab's panel appearing.
+    SwitcherIn,
+    /// Its highlight moving to the next window.
+    SwitcherStep,
+    /// Alt+Space's field appearing, and the rise into place.
+    SpotlightIn,
+    SpotlightRise,
+    /// ... and going.
+    SpotlightOut,
+    /// The permission prompt: the dim and card fading in, the card rising.
+    PromptFade,
+    PromptIn,
+    /// ... and going once answered.
+    PromptOut,
 }
 
 impl Name {
     /// Every one, in the order the table holds them.
-    pub const ALL: [Name; 21] = [
+    pub const ALL: [Name; 29] = [
         Name::WindowOpen,
         Name::WindowFade,
         Name::WindowClose,
@@ -239,6 +253,14 @@ impl Name {
         Name::BannerOut,
         Name::LockIn,
         Name::LockOut,
+        Name::SwitcherIn,
+        Name::SwitcherStep,
+        Name::SpotlightIn,
+        Name::SpotlightRise,
+        Name::SpotlightOut,
+        Name::PromptFade,
+        Name::PromptIn,
+        Name::PromptOut,
     ];
 
     /// The key `desktop.conf` uses, after `motion.`.
@@ -265,6 +287,14 @@ impl Name {
             Name::BannerOut => "banner_out",
             Name::LockIn => "lock_in",
             Name::LockOut => "lock_out",
+            Name::SwitcherIn => "switcher_in",
+            Name::SwitcherStep => "switcher_step",
+            Name::SpotlightIn => "spotlight_in",
+            Name::SpotlightRise => "spotlight_rise",
+            Name::SpotlightOut => "spotlight_out",
+            Name::PromptFade => "prompt_fade",
+            Name::PromptIn => "prompt_in",
+            Name::PromptOut => "prompt_out",
         }
     }
 
@@ -348,6 +378,26 @@ pub const DEFAULTS: [Motion; Name::ALL.len()] = [
     Motion::ease(280, Ease::Out),
     // LockOut: back to the desktop a little quicker.
     Motion::ease(200, Ease::Out),
+    // SwitcherIn: the whole panel, icons and all, comes up together; short,
+    // because Alt+Tab is pressed to be somewhere else.
+    Motion::ease(100, Ease::Out),
+    // SwitcherStep: the highlight follows the keys, re-aimed on every press
+    // so a quick Tab-Tab-Tab glides rather than lurches; barely over-damped
+    // so it never swings past the icon it is going to.
+    Motion::spring(220, 100),
+    // SpotlightIn / SpotlightRise: the field fades up and rises eight pixels
+    // into place, landing with a hint of overshoot.
+    Motion::ease(130, Ease::Out),
+    Motion::spring(300, 80),
+    // SpotlightOut: gone faster than it came.
+    Motion::ease(100, Ease::Out),
+    // PromptFade / PromptIn: the permission prompt is serious; it does not
+    // bounce. The dim and the card fade, the card rises fourteen pixels on a
+    // critically damped spring.
+    Motion::ease(160, Ease::Out),
+    Motion::spring(300, 100),
+    // PromptOut: once answered it goes quickly: the answer is already given.
+    Motion::ease(120, Ease::Out),
 ];
 
 /// The table, with whatever `desktop.conf` changed.

@@ -383,12 +383,10 @@ impl Prompt {
         (now >= self.deadline).then_some(Decision::TimedOut)
     }
 
-    /// Take the prompt down, and say which atlas slots to give back.
-    pub fn close<const N: usize>(self, scene: &mut Scene<N>) -> [usize; 6] {
-        for id in self.layers {
-            scene.remove(id);
-        }
-        self.slots
+    /// The prompt's layers and the atlas slots it drew from, for whoever
+    /// takes it down to remove once it has faded and give back then.
+    pub fn into_parts(self) -> (Vec<LayerId>, [usize; 6]) {
+        (self.layers, self.slots)
     }
 }
 
