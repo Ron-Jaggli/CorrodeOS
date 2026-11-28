@@ -7,6 +7,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use corrode_render::motion::{Motion, Motions, Name};
 use corrode_theme::Theme;
 use corrode_theme::passcode::{self, Hashed, Stored};
 
@@ -15,6 +16,9 @@ use crate::sync::SpinLock;
 
 static CURRENT: SpinLock<Theme> = SpinLock::new(corrode_theme::CORRODE);
 static CHANGES: AtomicU32 = AtomicU32::new(0);
+/// How the desktop moves: the table of named motions, as desktop.conf
+/// left it. Read when a motion starts, never while one is playing.
+static MOTIONS: SpinLock<Motions> = SpinLock::new(Motions::DEFAULT);
 
 /// A salted hash of the lock screen's passcode, if desktop.conf sets one.
 /// Only this file sees it: it is not part of the theme programs are told.
@@ -43,6 +47,7 @@ pub fn load() {
     match text {
         Some(text) => {
             set(Theme::parse(text));
+            without_interrupts(|| *MOTIONS.lock() = Motions::parse(text));
             let stored = corrode_theme::passcode(text);
             let hashed = stored.map(|stored| match stored {
                 Stored::Hashed(hashed) => hashed,
@@ -67,6 +72,14 @@ pub fn load() {
         }
         None => crate::println!("theme      : no /etc/desktop.conf -- the default look"),
     }
+}
+
+/// The motion called `name`, at the animation speed now set: `Instant` when
+/// animations are off. What plays it is told only this, so a motion is
+/// changed by changing the table, not the code.
+pub fn motion(name: Name) -> Motion {
+    let (motion, speed) = without_interrupts(|| (MOTIONS.lock().get(name), CURRENT.lock().speed));
+    motion.scaled(speed)
 }
 
 pub fn current() -> Theme {
@@ -148,12 +161,12 @@ pub fn set_passcode(code: passcode::Code) {
 /// passcode from now on: what opened the files locks the screen.
 fn opened_vault(code: passcode::Code) {
     let kept = KEPT.load(Ordering::Acquire);
-    let theme = crate::vault::root()
+    let text = crate::vault::root()
         .and_then(|(_, module)| corrode_theme::find_in_tar(module.bytes, "etc/desktop.conf"))
-        .and_then(|bytes| core::str::from_utf8(bytes).ok())
-        .map(Theme::parse);
-    if let (Some(theme), false) = (theme, kept) {
-        set(theme);
+        .and_then(|bytes| core::str::from_utf8(bytes).ok());
+    if let (Some(text), false) = (text, kept) {
+        set(Theme::parse(text));
+        without_interrupts(|| *MOTIONS.lock() = Motions::parse(text));
     }
     set_passcode(code);
 }

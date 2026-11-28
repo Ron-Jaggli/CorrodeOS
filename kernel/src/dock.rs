@@ -587,6 +587,18 @@ impl Dock {
         APPS.iter().position(|app| app.title == title)
     }
 
+    /// The middle of the icon that starts the program that titles its
+    /// windows `title`, where it rests.
+    pub fn middle_of(&self, title: &str) -> Option<(i32, i32)> {
+        let icon = self.icons.get(self.find(title)?)?;
+        Some((icon.at.0 + self.size as i32 / 2, icon.at.1 + self.size as i32 / 2))
+    }
+
+    /// How big an icon is at rest, in pixels.
+    pub fn icon_size(&self) -> u32 {
+        self.size
+    }
+
     /// Whether `id` is the dock at all.
     pub fn contains(&self, id: LayerId) -> bool {
         self.layers().any(|layer| layer == id)

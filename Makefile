@@ -752,7 +752,7 @@ history-test: iso
 	@test -s build/history.ppm && pnmtopng build/history.ppm > build/history.png 2>/dev/null && rm -f build/history.ppm && echo "wrote build/history.png" || true
 	@test -s build/history-cleared.ppm && pnmtopng build/history-cleared.ppm > build/history-cleared.png 2>/dev/null && rm -f build/history-cleared.ppm && echo "wrote build/history-cleared.png" || true
 
-# A window zooms in from 90% as it opens: Terminal from the dock, a
+# A window zooms in from a little smaller as it opens: Terminal from the dock, a
 # screenshot a moment in (build/zoom-in.png) and once it has settled
 # (build/zoom.png).
 zoom-test: iso
@@ -765,7 +765,7 @@ zoom-test: iso
 	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
 	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
 	@grep -E "zooms in" build/serial.log || echo "zoom-test: no window opened"
-	@grep -q "^desktop    : window [0-9]* zooms in from 90%" build/serial.log \
+	@grep -q "^desktop    : window [0-9]* zooms in from [0-9]*%" build/serial.log \
 	    && echo "zoom-test: the terminal zoomed in as it opened        PASS" \
 	    || echo "zoom-test: the terminal zoomed in as it opened        FAIL"
 	@test -s build/zoom-in.ppm && pnmtopng build/zoom-in.ppm > build/zoom-in.png 2>/dev/null && rm -f build/zoom-in.ppm || true
@@ -778,14 +778,15 @@ zoom-test: iso
 # (build/fade.iso), so the fades are seconds long: a terminal from the
 # dock, a screenshot as it zooms in (build/fade-open.png, by eye), and
 # once it has settled one as Alt+Q fades it out (build/fade.png), where
-# it is still: the first window is at (120, 90). scripts/rim.sh measures
+# it is still (motion.window_close = instant: the shrink would move the
+# strip it measures): the first window is at (120, 90). scripts/rim.sh measures
 # the steepest step down the body's margin under the bar; an edge there
 # is tens of levels, smooth is a few.
 FADE_ISO := build/fade.iso
 RIM_MOST ?= 6
 fade-test: iso
 	@rm -rf build/fade_root build/fade_iso_root $(FADE_ISO) build/fade*.ppm build/fade*.png
-	@cp -r root build/fade_root && printf '\nanimation_speed = 5\n' >> build/fade_root/etc/desktop.conf
+	@cp -r root build/fade_root && printf '\nanimation_speed = 5\nmotion.window_close = instant\n' >> build/fade_root/etc/desktop.conf
 	@cp -r $(ISO_ROOT) build/fade_iso_root
 	@tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/fade_root -cf build/fade_iso_root/boot/files/root.tar .

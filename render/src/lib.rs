@@ -28,6 +28,7 @@ pub mod anim;
 pub mod blend;
 pub mod damage;
 pub mod glass;
+pub mod motion;
 pub mod scene;
 pub mod software;
 #[cfg(target_arch = "x86_64")]
