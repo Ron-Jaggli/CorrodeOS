@@ -57,18 +57,22 @@ The short version, for reading first. The numbered log below has the detail.
   (63).
 - **Known rough edges:** listed under "Known gap" in each section; some
   older ones were fixed by later sections. The main ones still open:
-  - No USB at all (no xHCI driver), so no USB keyboards, mice or keys.
-  - Only the programs built into the image can run, and only those on
-    the launcher's list (Terminal, Settings, About, Files, Control
-    Center, Lock, Menu).
-  - The secure core runs and passes its checks but nothing on the
-    desktop uses it yet: the passcode and saved settings are not
-    encrypted (57, 55).
+  - USB works only in QEMU: an xHCI driver in ring 3 (72) takes QEMU's
+    emulated USB keyboard and tablet under `USB=1`. It has never driven a
+    real controller, and there is no hot-plug.
+  - Only programs on the ISO can run: the desktop's own programs, and
+    Windows console programs through Verdigris (73-100). There is no
+    storage driver to load a program from a disk.
+  - Sealing through the secure core now covers Settings and the lock
+    screen (66), and the vault seals the files on the disk under the
+    passcode (78). The opened files stay in memory until shutdown; see
+    the README's "Your files, encrypted: the vault" for what is not
+    covered.
   - Fading windows show the frame's lower rim through their body for a
     moment (63).
-- **Branch:** everything is on `desktop-glass` (37 commits on top of
-  `secure-core/reserve`). Nothing was committed to `main`, and nothing
-  outside the project was changed apart from installing podman (Setup).
+- **Branch:** the first 37 sections were written on `desktop-glass`; the
+  work has since been merged into `main`. Nothing outside the project was
+  changed apart from installing podman (Setup).
 
 ## Setup
 

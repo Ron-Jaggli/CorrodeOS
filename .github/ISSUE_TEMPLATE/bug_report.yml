@@ -1,0 +1,46 @@
+name: Bug report
+description: Something CorrodeOS or Verdigris did that it should not have, in QEMU.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CorrodeOS only runs in QEMU, built and booted through `./corrode`.
+        Reports about real hardware are welcome as device port requests instead.
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The `./corrode` command you ran, with any environment knobs (`CPUS`, `GPU`, `NO_KVM`, `MACHINE`, `QEMU_EXTRA`).
+      placeholder: "GPU=virtio ./corrode run-gui"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include the last lines of the serial log (`build/serial.log` for the test targets, standard output for `./corrode run`).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: In the terminal or desktop, the keys and clicks, in order.
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`.
+  - type: input
+    id: host
+    attributes:
+      label: Host
+      description: Host OS, `podman --version` or `docker --version`, and whether `/dev/kvm` was available.
