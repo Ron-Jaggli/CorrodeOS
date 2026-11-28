@@ -75,7 +75,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test demo-capture
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
 all: iso
@@ -1767,6 +1767,14 @@ terminal-test: iso
 prompt-test:
 	$(MAKE) FEATURES=prompt-test iso
 	QEMU_COMMON="$(QEMU_COMMON)" SHOT_DELAY=$(SHOT_DELAY) bash scripts/prompt-test.sh
+
+# A short demo for the README's GIF: screendumps into build/demo/. The GIF
+# itself is made on the host by scripts/demo-gif.sh.
+# Built with the prompt-test feature, which names the prompt's buttons on the
+# serial log so the script can click Allow; the screen looks the same.
+demo-capture:
+	$(MAKE) FEATURES=prompt-test iso
+	QEMU_COMMON="$(QEMU_COMMON)" SHOT_DELAY=$(SHOT_DELAY) bash scripts/demo-capture.sh
 
 # Boot with the deliberate page fault enabled and capture what the handler says.
 fault-test:
