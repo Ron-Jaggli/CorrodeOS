@@ -42,6 +42,9 @@ drive() {
               for key in n o t i f y spc b u i l d spc d o n e ret; do echo "sendkey $key"; sleep 0.1; done
               sleep 1.2; echo "mouse_move 230 -350"; sleep 0.2; echo "mouse_move 200 -340"; sleep 0.3
               echo "mouse_button 1"; sleep 0.05; echo "mouse_button 0"; dump ;;
+    interrupt) terminal_from_dock; click; sleep 2.5
+              echo "mouse_move -452 -654"; sleep 0.5; echo "mouse_button 1"; sleep 0.05; echo "mouse_button 0"
+              sleep 0.03; echo "mouse_move 452 654"; sleep 0.04; echo "mouse_button 1"; sleep 0.02; echo "mouse_button 0"; dump ;;
     search)   sleep 0.3; echo "sendkey alt-spc"; dump ;;
     search-out) sleep 0.3; echo "sendkey alt-spc"; sleep 1; echo "sendkey esc"; dump ;;
     switcher) terminal_from_dock; click; sleep 2; echo "mouse_move 56 0"; sleep 0.3; click; sleep 2

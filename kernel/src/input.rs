@@ -2207,7 +2207,9 @@ impl Desk {
         // radius once it is over.
         let radius = self.theme.radius as u32;
         for managed in &mut self.windows {
-            if managed.fade_until.is_some_and(|until| now >= until) {
+            // A window put away keeps its frame as it is: it is small, at
+            // its dock icon, and grows from there.
+            if !managed.minimized && managed.fade_until.is_some_and(|until| now >= until) {
                 managed.fade_until = None;
                 let rows = managed.frame_rows(if managed.docked { 0 } else { radius });
                 if let Some(layer) = managed.frame.and_then(|id| scene.layer_mut(id)) {
@@ -2838,21 +2840,19 @@ impl Desk {
             println!("desktop    : window {} restored", managed.window);
             let sizes = core::mem::take(&mut managed.sizes);
             let animated = geometry != Motion::Instant || fade != Motion::Instant;
-            if animated {
-                managed.fade_frame(scene, now);
-            }
             let mut until = now;
             for (id, (x, y)) in managed.places(managed.at, buttons) {
                 let Some(layer) = scene.layer_mut(id) else {
                     continue;
                 };
+                let size = sizes.iter().find(|(layer, _)| *layer == id).map(|(_, size)| *size);
                 if !animated {
                     layer.opacity = Animation::rest(Fx::from_int(255));
                     layer.x = Animation::rest(Fx::from_int(x));
                     layer.y = Animation::rest(Fx::from_int(y));
-                    if let Some((_, (w, h))) = sizes.iter().find(|(layer, _)| *layer == id) {
-                        layer.width = Animation::rest(Fx::from_int(*w));
-                        layer.height = Animation::rest(Fx::from_int(*h));
+                    if let Some((w, h)) = size {
+                        layer.width = Animation::rest(Fx::from_int(w));
+                        layer.height = Animation::rest(Fx::from_int(h));
                     }
                     continue;
                 }
@@ -2860,15 +2860,15 @@ impl Desk {
                 layer.opacity = fade.play(now, from, Fx::from_int(255));
                 layer.x = geometry.retarget(&layer.x, now, Fx::from_int(x));
                 layer.y = geometry.retarget(&layer.y, now, Fx::from_int(y));
-                if let Some((_, (w, h))) = sizes.iter().find(|(layer, _)| *layer == id) {
-                    layer.width = geometry.retarget(&layer.width, now, Fx::from_int(*w));
-                    layer.height = geometry.retarget(&layer.height, now, Fx::from_int(*h));
+                if let Some((w, h)) = size {
+                    layer.width = geometry.retarget(&layer.width, now, Fx::from_int(w));
+                    layer.height = geometry.retarget(&layer.height, now, Fx::from_int(h));
                 }
                 until = until.max(layer.end_ns());
             }
-            if animated {
-                managed.fade_until = Some(until);
-            }
+            // Its frame is the whole window's height until it has arrived
+            // (the retarget above already aimed it there), then trimmed.
+            managed.fade_until = Some(until);
         }
         // Told again, so the focus paints over the fade's opacities.
         if self.focus == Some(index) {
