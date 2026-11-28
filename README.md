@@ -1,4 +1,63 @@
-# Corrode
+# CorrodeOS: a Rust capability microkernel for x86_64 that runs Windows console programs
+
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](Cargo.toml)
+[![Language: Rust](https://img.shields.io/badge/language-Rust-orange)](rust-toolchain.toml)
+[![Platform: x86_64, QEMU only](https://img.shields.io/badge/platform-x86__64%20(QEMU%20only)-lightgrey)](#quick-start)
+
+![CorrodeOS desktop in QEMU: the terminal asks for a capability with `grant ps`, a prompt only the kernel can draw waits for a click on Allow, then `ps` and a Windows program run.](docs/img/demo.gif)
+
+> **Status: QEMU only. Not for real hardware.** CorrodeOS has only ever booted
+> in QEMU and has no storage drivers. Don't flash it to a USB stick or
+> dual-boot it. See [Corrode never runs on the host](#corrode-never-runs-on-the-host).
+
+**CorrodeOS** is a from-scratch, bare-metal Rust operating system: a small
+capability-based microkernel for x86_64 with a glass desktop, and
+**Verdigris**, a loader that runs Windows console programs on it without Wine,
+a POSIX layer or ambient authority.
+
+## Why look at this
+
+- **Capability-based security, all the way down.** Objects, rights and a
+  per-task capability space live in [`kernel/src/cap/`](kernel/src/cap/). The
+  ring 3 syscall gate takes capability slots and no pointers
+  ([`kernel/src/syscall.rs`](kernel/src/syscall.rs)); `./corrode user-test`
+  proves a ring 3 task cannot read kernel memory.
+- **A real microkernel split.** The keyboard and mouse driver, the virtio GPU
+  and disk drivers and the NVIDIA probe are ring 3 programs under
+  [`user/`](user/). A faulting program is stopped, not the machine.
+- **Run Windows programs.** [Verdigris](verdigris/README.md) loads PE
+  executables, including C programs compiled by mingw-w64 gcc, as one
+  CorrodeOS task each, seeing only a pruned view of the files. Try it with
+  `./corrode win-test`; the design is in [verdigris/DESIGN.md](verdigris/DESIGN.md).
+- **A prompt no program can fake.** `grant ps` in the terminal asks the kernel,
+  which draws the prompt itself and hands over one capability only on a click
+  on Allow ([`kernel/src/prompt.rs`](kernel/src/prompt.rs),
+  `./corrode prompt-test`).
+- **No dependencies, and a lot of tests.** `Cargo.lock` lists only this
+  project's own crates, so the build needs no network. `./corrode test` runs
+  the host unit tests; dozens of `*-test` targets boot the OS in QEMU and
+  check what it did.
+
+## Quick start
+
+You need **podman** (or Docker, with `ENGINE=docker`). Everything builds and
+runs inside a container whose only host mount is this directory. `/dev/kvm`
+is used if present; without it set `NO_KVM=1`.
+
+```sh
+podman build -t corrode-dev docker/   # once; pulls the Rust base image
+./corrode iso                         # build the bootable ISO
+./corrode run                         # boot it in QEMU, serial on stdout (Ctrl-A X to quit)
+```
+
+`./corrode run` has no screen: its output is the serial console. To see the
+desktop, run `./corrode run-gui` and connect a VNC viewer to `127.0.0.1:5900`.
+[Build and run](#build-and-run) lists every target and option.
+
+More: [documentation index](docs/README.md) · [contributing](CONTRIBUTING.md) ·
+[progress log](PROGRESS.md) · [Verdigris](verdigris/README.md)
+
+## Rust operating system, built for speed and security
 
 A capability-based microkernel for x86_64, written from scratch in Rust.
 
@@ -64,6 +123,8 @@ Then:
 ./corrode user-test   # boot and prove ring 3 cannot read kernel memory
 ./corrode input-test  # boot, type and move the mouse through QEMU, check what arrived
 ./corrode terminal-test # boot, open the terminal, edit and recall lines, read a file, to build/terminal.png
+./corrode win-test    # boot, run every Windows test program from the terminal with `win` (Verdigris)
+./corrode prompt-test # boot, answer the kernel's trusted prompt every way a person can, with real keys and mouse
 ./corrode verify-test # boot ISOs with a changed kernel, program and config: each refused
 ./corrode vault-test  # the files sealed on the disk: lock screen first, wrong passcode, changed byte
 ./corrode rekey-test  # change the passcode in Settings; the next boot takes only the new one
