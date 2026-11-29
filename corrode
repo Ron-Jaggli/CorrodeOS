@@ -12,7 +12,9 @@
 # Env knobs:
 #   ENGINE=docker   use docker instead of podman
 #   NO_KVM=1        force TCG; don't hand /dev/kvm to the container
-#   NET=1           allow the container network access (normally none)
+#   NET=1           give the container network access (normally none) and the
+#                   guest a network card on QEMU's user-mode NAT, so Corrode
+#                   can reach the internet. Off unless you say so, both ends.
 #   CPUS=n          cores to give the guest (default 4); CPUS=1 for uniprocessor
 
 set -euo pipefail
@@ -42,7 +44,7 @@ VNC_PORT="${VNC_PORT:-5900}"
 
 # Build knobs the Makefile reads. Forwarded explicitly rather than by exporting
 # the whole environment, so what reaches the build is a short list you can see.
-for knob in CPUS MEM PROFILE FEATURES BOOT_TIMEOUT SHOT_DELAY MACHINE QEMU_EXTRA QEMU_DEVICES GPU STORE PASSCODE_FORM USB; do
+for knob in CPUS MEM PROFILE FEATURES BOOT_TIMEOUT SHOT_DELAY MACHINE QEMU_EXTRA QEMU_DEVICES GPU STORE PASSCODE_FORM USB NET; do
     if [ -n "${!knob:-}" ]; then
         args+=(-e "$knob=${!knob}")
     fi
@@ -53,7 +55,13 @@ done
 # run-gui is the exception: publishing a port requires the container to have a
 # network namespace at all. It's clamped to host loopback, so the VNC socket is
 # reachable from this machine and nowhere else. Corrode itself still gets
-# -net none inside QEMU -- the guest has no network either way.
+# -net none inside QEMU unless NET=1 -- the guest has no network card either
+# way.
+#
+# NET=1 is the one way Corrode reaches the internet: the container gets a
+# network, and QEMU gives the guest a card on its user-mode NAT. Everything
+# the guest sends leaves through the container's own connection, as an
+# ordinary program's would; nothing on the host is shared with it.
 if [ "$CMD" = "run-gui" ]; then
     args+=(-p "127.0.0.1:${VNC_PORT}:5900")
     echo "corrode: VNC published on 127.0.0.1:${VNC_PORT} (loopback only)" >&2

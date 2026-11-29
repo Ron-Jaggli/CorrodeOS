@@ -234,6 +234,9 @@ pub mod grants {
     pub const KILL: u64 = 2;
     pub const LSPCI: u64 = 3;
     pub const DMESG: u64 = 4;
+    /// The network: a send-only endpoint to the network service
+    /// ([`super::net`]), if there is one.
+    pub const NET: u64 = 5;
     /// Statuses, in word 0 of the answer.
     ///
     /// The person clicked Allow, and the capability is in its slot.
@@ -253,6 +256,8 @@ pub mod grants {
     pub const HELD: u64 = 6;
     /// Not a thing to ask for.
     pub const UNKNOWN: u64 = 7;
+    /// There is no network card to reach: nothing was asked, nothing given.
+    pub const NO_NETWORK: u64 = 8;
 }
 
 /// What every desktop program is handed, in the same slots, and what it may
@@ -304,6 +309,9 @@ pub mod app {
     pub const GRANTED_LOG: usize = 14;
     /// The one task `kill` may stop: a Task capability with WRITE.
     pub const GRANTED_STOP: usize = 15;
+    /// A send-only endpoint to the network service (`ifconfig`, `ping`,
+    /// `nslookup`, `fetch`).
+    pub const GRANTED_NET: usize = 16;
 
     /// Pages in each program's pool.
     pub const POOL_PAGES: u64 = 256;
@@ -847,6 +855,89 @@ pub mod gpu {
     /// Where the `n`th surface the kernel hands over lands: one slot for
     /// each of the renderer's surfaces, 16 up to 47.
     pub const SURFACES: usize = 16;
+
+/// The network: a driver for a virtio network card with a small TCP/IP
+/// stack in it (`corrode-netstack`), in ring 3. It holds its card, its
+/// queue memory, a heap, an endpoint to be called on and a log, and nothing
+/// else. The terminal reaches it only through a grant: nothing starts a
+/// conversation with the network without the person having said yes.
+///
+/// Calls are short because messages are: four words. Text goes in by
+/// `PUT`, twenty-four bytes at a time, and a page comes out by `READ`,
+/// thirty-two bytes a call. Every answer's label is [`crate::STATUS_OK`] if
+/// the service understood, and word 0 says how it went, as one of the
+/// statuses below.
+pub mod net {
+    /// Where the driver's capabilities are.
+    ///
+    /// The endpoint the terminal calls, receive-only.
+    pub const SERVE: usize = 0;
+    pub const LOG: usize = 1;
+    pub const DEVICE: usize = 2;
+    /// Memory for the queues and the frames: [`QUEUE_PAGES`] pages.
+    pub const QUEUE: usize = 3;
+    /// The device's memory BARs: BAR `n` is at `BARS + n`, if it has one.
+    pub const BARS: usize = 4;
+    /// Where the capability to answer a call lands.
+    pub const REPLY: usize = 10;
+    /// Memory to make a heap from, and where its first pages are put.
+    pub const POOL: usize = 11;
+    pub const HEAP: usize = 12;
+
+    pub const QUEUE_PAGES: usize = 24;
+    pub const HEAP_PAGES: usize = 160;
+    pub const POOL_PAGES: u64 = 192;
+
+    /// The modern (virtio 1) network device's id, and the transitional one.
+    pub const VIRTIO_NET: u16 = 0x1041;
+    pub const VIRTIO_NET_TRANSITIONAL: u16 = 0x1000;
+
+    /// What the card and the network say this host is. The answer's words:
+    /// 0 is the address in its low half and the mask in its high; 1 is the
+    /// gateway and the name server the same way; 2 is the hardware address
+    /// in its low six bytes; 3 is the lease in seconds in its low half and
+    /// in its high half 1 if there is an address at all. Addresses are four
+    /// bytes in order, read as a little-endian number.
+    pub const INFO: u64 = 120;
+    /// Send one echo request to the address in word 0 and wait. The answer
+    /// is the status and, in word 1, the round trip in milliseconds.
+    pub const PING: u64 = 121;
+    /// Turn the name in the text buffer into an address. The answer is the
+    /// status and, in word 1, the address.
+    pub const RESOLVE: u64 = 122;
+    /// Put text in the buffer ([`TEXT_MAX`] bytes): word 0 is the offset in
+    /// its low half and the whole length in its high half, words 1 to 3 are
+    /// the next 24 bytes.
+    pub const PUT: u64 = 123;
+    /// Fetch the URL in the text buffer. The answer is the status and, in
+    /// word 1 the HTTP status, in word 2 the bytes of head, in word 3 the
+    /// bytes in all. The response is kept for `READ`.
+    pub const FETCH: u64 = 124;
+    /// Read 32 bytes of the kept response from the offset in word 0, as the
+    /// answer's four words.
+    pub const READ: u64 = 125;
+
+    pub const TEXT_MAX: usize = 512;
+    /// The most of a response that is kept, head and body.
+    pub const RESPONSE_MAX: usize = 96 * 1024;
+
+    /// Statuses, in word 0 of an answer.
+    pub const OK: u64 = 0;
+    /// No address: there is no network behind the card, or it did not say.
+    pub const NO_ADDRESS: u64 = 1;
+    pub const TIMEOUT: u64 = 2;
+    pub const NOT_FOUND: u64 = 3;
+    /// The other end refused the connection.
+    pub const REFUSED: u64 = 4;
+    /// Something went wrong that the others do not say.
+    pub const FAILED: u64 = 5;
+    /// Not a URL, or not a name.
+    pub const BAD_URL: u64 = 6;
+    /// `https`, which needs a TLS this does not have.
+    pub const HTTPS: u64 = 7;
+    /// What came back was not HTTP.
+    pub const BAD_RESPONSE: u64 = 8;
+}
 
     pub const QUEUE_PAGES: usize = 16;
     pub const SHARED_PAGES: usize = 64;

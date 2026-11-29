@@ -25,6 +25,7 @@ mod switcher;
 mod efi_log;
 mod frames;
 mod store;
+mod net;
 mod input;
 mod ipc;
 mod irq;
@@ -2699,6 +2700,9 @@ const PROOF_NS: u64 = 60_000_000_000;
 
 /// `window::PASSCODE_CHECK` and `PASSCODE_SET`: Settings changes the
 /// vault's passcode, proving the old one first. Only Settings may: anyone
+    // A network card, if QEMU was given one: after the grants service, which
+    // is handed the way to it.
+    net::start(grants_task);
 /// else could guess, or use up the lock screen's tries.
 fn change_passcode(from: usize, label: u64, words: [u64; 4]) -> [u64; 4] {
     use corrode_abi::window;

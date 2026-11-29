@@ -34,6 +34,8 @@ use corrode_rt::println;
 use corrode_shell::{About, Fs, Host, Output, Shell};
 use corrode_ui::{line_height, width_of, Event, Rgb, Style, Window};
 
+mod net;
+
 corrode_rt::entry!(main);
 
 const WIDTH: u32 = 600;
@@ -58,11 +60,11 @@ const KEEP: usize = 500;
 const SLEEP_MAX_NS: u64 = 3600 * 1_000_000_000;
 
 /// Slots `caps` looks in. Every desktop program's are below this.
-const SLOTS: usize = 16;
+const SLOTS: usize = 17;
 
 /// The terminal's own commands, how to call them, and what they do. The
 /// shell lists them in `help` after its own.
-const COMMANDS: [About; 19] = [
+const COMMANDS: [About; 23] = [
     ("clear", "", "start with an empty window (or Ctrl+L)"),
     ("history", "", "the lines typed so far"),
     ("uptime", "", "time since the machine started"),
@@ -75,7 +77,11 @@ const COMMANDS: [About; 19] = [
     ("seal", "", "try to seal with the secure core (the terminal may not)"),
     ("win", "PATH [ARGS]", "run a Windows program; it sees its own folder alone"),
     ("grant", "COMMAND", "ask for what COMMAND needs, then run it"),
-    ("revoke", "[ps|kill|lspci|dmesg]", "give back what grant gave"),
+    ("revoke", "[ps|kill|lspci|dmesg|net]", "give back what grant gave"),
+    ("ifconfig", "", "this machine's network address (after grant net)"),
+    ("ping", "HOST", "send four echo requests (after grant net)"),
+    ("nslookup", "NAME", "the address of a name (after grant net)"),
+    ("fetch", "[-i] URL", "print a web page, http only (after grant net)"),
     ("ps", "", "the running tasks (after grant ps)"),
     ("kill", "ID", "stop a task (after grant kill ID)"),
     ("lspci", "", "the PCI devices (after grant lspci)"),
@@ -412,6 +418,7 @@ impl Host for System<'_> {
             },
             "grant" => grant(rest, out),
             "revoke" => revoke(rest, out),
+            "ifconfig" | "ping" | "nslookup" | "fetch" => return net::run(args[0].as_str(), rest, out),
             "ps" | "lspci" | "dmesg" | "kill" => {
                 let which = args[0].as_str();
                 match Needs::of(which, rest) {
@@ -450,11 +457,12 @@ struct Needs {
 static KILL_TARGET: AtomicU64 = AtomicU64::new(0);
 
 /// Every slot a grant can fill, with the name `revoke` knows it by.
-const GRANTED: [(&str, usize); 4] = [
+const GRANTED: [(&str, usize); 5] = [
     ("ps", app::GRANTED_TASKS),
     ("lspci", app::GRANTED_PCI),
     ("dmesg", app::GRANTED_LOG),
     ("kill", app::GRANTED_STOP),
+    ("net", app::GRANTED_NET),
 ];
 
 fn held(slot: usize) -> bool {
@@ -466,6 +474,13 @@ impl Needs {
     /// used right.
     fn of(command: &str, args: &[String]) -> Result<Needs, String> {
         match command {
+            "net" if args.is_empty() => Ok(Needs {
+                command: "net",
+                what: grants::NET,
+                target: 0,
+                slot: app::GRANTED_NET,
+            }),
+            "net" => Err(String::from("net: takes no arguments")),
             "ps" | "lspci" | "dmesg" if args.is_empty() => {
                 let (name, what, slot) = match command {
                     "ps" => ("ps", grants::PS, app::GRANTED_TASKS),
@@ -535,6 +550,10 @@ impl Needs {
                     }
                 }
             }
+            grants::NET => {
+                out.line("net: allowed. ifconfig, ping, nslookup and fetch work until you revoke net");
+                0
+            }
             _ => report(self.command, self.slot, out),
         }
     }
@@ -567,7 +586,7 @@ fn report(command: &str, slot: usize, out: &mut Output) -> i32 {
 /// here can answer it.
 fn grant(args: &[String], out: &mut Output) -> i32 {
     let Some((command, rest)) = args.split_first() else {
-        out.error("grant: which command? ps, kill ID, lspci or dmesg");
+        out.error("grant: which command? ps, kill ID, lspci, dmesg or net");
         return 1;
     };
     let needs = match Needs::of(command, rest) {
@@ -603,6 +622,7 @@ fn grant(args: &[String], out: &mut Output) -> i32 {
             grants::BUSY => "another question is on screen",
             grants::UNAVAILABLE => "no one could answer: the screen is locked, or there is no pointer",
             grants::NOT_ALLOWED => "that task cannot be stopped (or is not there)",
+            grants::NO_NETWORK => "this machine has no network card (QEMU needs NET=1)",
             grants::HELD => "already held",
             _ => "the kernel did not understand",
         };
@@ -629,7 +649,7 @@ fn revoke(args: &[String], out: &mut Output) -> i32 {
         }
     }
     if let Some(unknown) = args.iter().find(|arg| !GRANTED.iter().any(|(name, _)| name == arg)) {
-        out.error(&format!("revoke: {unknown} is not something grant gives: ps, kill, lspci, dmesg"));
+        out.error(&format!("revoke: {unknown} is not something grant gives: ps, kill, lspci, dmesg, net"));
         return 1;
     }
     println!("revoke: gave back {}", dropped.join(", "));
@@ -708,6 +728,7 @@ fn caps(out: &mut Output) {
             app::GRANTED_PCI => "granted: the PCI devices",
             app::GRANTED_LOG => "granted: the kernel's log",
             app::GRANTED_STOP => "granted: stopping one task",
+            app::GRANTED_NET => "granted: the network",
             _ => "",
         };
         out.line(format!("{slot:>3}  {letters}  {name}  {what}").trim_end());

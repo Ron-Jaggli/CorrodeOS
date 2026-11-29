@@ -13,8 +13,9 @@ It builds in a container and boots in QEMU. That's the only place it runs.
 
 The container gets exactly one host mount — this directory — and one host device,
 `/dev/kvm`, for CPU virtualisation. No GPU passthrough, no VFIO, no USB, no host
-block devices, no host network. QEMU's only disk is the ISO we just built, and
-its network is `-net none`.
+block devices. QEMU's only disk is the ISO we just built, and its network is
+`-net none` — no network card at all — unless you ask for one with `NET=1`
+(see [The network](#the-network)). Nothing on the host is shared either way.
 
 It is not ready for real hardware yet: it has only ever run in QEMU, and it
 has no storage drivers. Don't flash it to a USB stick or dual-boot it until it
@@ -68,18 +69,58 @@ Then:
 ./corrode vault-test  # the files sealed on the disk: lock screen first, wrong passcode, changed byte
 ./corrode rekey-test  # change the passcode in Settings; the next boot takes only the new one
 ./corrode check       # cargo check
-./corrode test        # render, text, gfx, pci, elf, virtio, nv, input, heap, line and shell unit tests, on the build host
+./corrode test        # render, text, gfx, pci, elf, virtio, netstack, nv, input, heap, line and shell unit tests, on the build host
 ./corrode specimen    # draw a sheet of the typeface to build/specimen.png
 ./corrode shell       # drop into the build container
 ```
 
 Env knobs: `CPUS=n` for guest cores (default 4; `CPUS=1` for uniprocessor),
-`ENGINE=docker`, `NO_KVM=1` to force TCG, `NET=1` to give the
-container network access (off by default — there are no crates.io dependencies,
-so the build genuinely doesn't need it), `MACHINE=pc` for QEMU's older board
+`ENGINE=docker`, `NO_KVM=1` to force TCG, `NET=1` to give the guest a network
+card and the container the network behind it (off by default — there are no
+crates.io dependencies, so the build genuinely doesn't need it), `MACHINE=pc` for QEMU's older board
 with no PCI Express, `GPU=virtio` to give QEMU a virtio GPU instead of its
 plain VGA (the compositor's frames then go through a ring 3 driver), and
 `QEMU_EXTRA='-device …'` to plug emulated devices in for one run.
+
+## The network
+
+Corrode can reach the internet. It is off until you ask:
+
+```
+NET=1 ./corrode run-gui        # or run, or boot-test
+```
+
+`NET=1` does two things, and both are needed: it gives the build container a
+network (`./corrode` otherwise starts it with `--network=none`), and it gives
+the guest a virtio network card on QEMU's *user-mode* network, a NAT built into
+QEMU that hands out an address (10.0.2.15), a gateway (10.0.2.2) and a name
+server (10.0.2.3). It needs no root and no host devices, and what the guest
+reaches is what the container reaches, through the container's own connection.
+The guest cannot be reached from outside.
+
+Inside, a ring 3 driver (`user/virtio-net`) runs the card and a small TCP/IP
+stack (`netstack/`: Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.0,
+written from scratch like the rest). It holds its card, its queue memory, a
+heap and an endpoint, and nothing else. The terminal gets to talk to it only
+when you say so, through the same kind of prompt as `grant ps`:
+
+```
+> grant net            # a prompt; click Allow
+> ifconfig             # address, gateway, name server
+> ping 10.0.2.2        # four echo requests
+> nslookup example.com
+> fetch http://example.com/ | head
+> revoke net           # take it back
+```
+
+**What it does not do:** `https`. That needs TLS, and there is none yet; `fetch`
+says so by name rather than send a plain request to a port that wants a
+handshake. No IPv6, nothing listens, and no lease renewal. Every `fetch` is a
+page of up to 96 KiB, shown as text.
+
+`make net-test` boots with a card and drives all of this from the terminal
+(the page it fetches is served to the guest by QEMU itself, so the test needs
+no network), then boots with no card and checks that `grant net` is refused.
 
 ## Your files, encrypted: the vault
 

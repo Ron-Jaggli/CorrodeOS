@@ -27,7 +27,8 @@ ifneq ($(FEATURES),)
 endif
 
 # KVM if the container was given the device, plain TCG otherwise. Either way
-# QEMU sees no host disk, no host network and no passthrough hardware.
+# QEMU sees no host disk and no passthrough hardware, and no host network
+# either unless NET=1 asks for one (below).
 ACCEL := $(shell [ -w /dev/kvm ] && echo "-enable-kvm -cpu host" || echo "-cpu qemu64")
 
 # The machine QEMU pretends to be. q35 has PCI Express and an MCFG table;
@@ -45,6 +46,18 @@ QEMU_DEVICES ?= -device edu
 # through the firmware's framebuffer. `virtio` is a virtio GPU, which a
 # driver in ring 3 takes over: the same frames, by another road.
 GPU ?= std
+# NET=1: the guest gets a network card, and through it the internet. The card
+# is a virtio-net device on QEMU's user-mode network: a NAT built into QEMU,
+# with a DHCP server, a name server and a gateway of its own at 10.0.2.2.
+# It needs no privileges and no host devices; what the guest can reach is
+# what the container can reach, so ./corrode only allows it with NET=1 too.
+# Without it the guest has no card at all, as it has always been.
+NET ?=
+# GUESTFWD: extra user-mode network options, for a test that wants the guest
+# to reach something QEMU runs for it (see scripts/net-test.sh).
+NET_EXTRA ?=
+net_flags = -netdev user,id=net0$(NET_EXTRA) -device virtio-net-pci,netdev=net0,disable-legacy=on
+
 # A raw disk image to keep settings on between boots, attached as a virtio
 # disk; none by default, so no test's theme leaks into the next one's.
 # `run` and `run-gui` keep theirs in build/settings.img.
@@ -62,7 +75,7 @@ usb_flags = -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tab
 
 QEMU_BASE := -M $(MACHINE) -m $(MEM) -smp $(CPUS) \
              -cdrom $(ISO) -boot d \
-             -net none \
+             $(if $(filter-out 0,$(NET)),$(net_flags),-net none) \
              -no-reboot -no-shutdown \
              -vga $(GPU) $(ACCEL) $(QEMU_DEVICES) $(QEMU_EXTRA) \
              $(if $(STORE),$(call store_flags,$(STORE))) \
@@ -75,7 +88,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test net-test net-test-run
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
 all: iso
@@ -93,7 +106,7 @@ kernel:
 # crate built for it. RUSTFLAGS in the environment replaces the ones in
 # .cargo/config.toml outright, and a separate target directory stops the two
 # sets of flags from invalidating each other's build of the crates they share.
-USER_PROGRAMS := edu fault virtio-gpu virtio-blk blob-reader nvidia ps2 xhci terminal panel settings about files control lock menu fileview
+USER_PROGRAMS := edu fault virtio-gpu virtio-blk virtio-net blob-reader nvidia ps2 xhci terminal panel settings about files control lock menu fileview
 USER_TARGET   := target/user
 USER_BIN      := $(USER_TARGET)/x86_64-unknown-none/release
 USER_RUSTFLAGS := -C relocation-model=static -C strip=debuginfo \
@@ -115,7 +128,7 @@ clippy:
 HOST_TARGET := $(shell rustc -vV | sed -n 's/^host: //p')
 
 test:
-	cargo test -p corrode-render -p corrode-text -p corrode-gfx -p corrode-pci -p corrode-elf -p corrode-pe -p corrode-virtio -p corrode-nv -p corrode-input -p corrode-heap -p corrode-line -p corrode-shell -p corrode-theme -p corrode-seal -p corrode-vault -p corrode-view -p corrode-crt-tests --target $(HOST_TARGET)
+	cargo test -p corrode-render -p corrode-text -p corrode-gfx -p corrode-pci -p corrode-elf -p corrode-pe -p corrode-virtio -p corrode-netstack -p corrode-nv -p corrode-input -p corrode-heap -p corrode-line -p corrode-shell -p corrode-theme -p corrode-seal -p corrode-vault -p corrode-view -p corrode-crt-tests --target $(HOST_TARGET)
 
 # What a title bar of glass costs the software renderer, built optimised.
 glass-bench:
@@ -1796,3 +1809,13 @@ SCENARIO ?= open
 FRAMES ?= 24
 motion-capture: iso
 	@bash scripts/motion-capture.sh $(SCENARIO) build/motion-$(SCENARIO) $(FRAMES) -- $(QEMU_COMMON)
+# The network, used from the terminal: a card on QEMU's user-mode NAT, a page
+# served to the guest by scripts/net-httpd.sh through guestfwd, and then a
+# machine with no card at all. The prompt is answered as prompt-test does.
+NET_TEST_FWD := ,guestfwd=tcp:10.0.2.100:80-cmd:scripts/net-httpd.sh
+net-test:
+	$(MAKE) FEATURES=prompt-test iso
+	$(MAKE) --no-print-directory NET=1 NET_EXTRA="$(NET_TEST_FWD)" net-test-run
+net-test-run:
+	QEMU_COMMON="$(QEMU_COMMON)" QEMU_COMMON_NONET="$(subst $(net_flags),-net none,$(QEMU_COMMON))" SHOT_DELAY=$(SHOT_DELAY) bash scripts/net-test.sh
+

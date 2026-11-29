@@ -4001,6 +4001,51 @@ All 13 tasks are done, about 16 hours into the 30-hour cap. The loop
 stopped by its own rule. What is needed from you:
 
 - Review and merge: the branches are one stack, `sse` ... `verdigris`;
+## 105. The network: a virtio card, a TCP/IP stack in ring 3, and `grant net`
+
+Corrode could not reach anything: QEMU ran with `-net none` and the kernel
+had no network code. It can now, if asked (`NET=1`), and only the terminal,
+only after a click on Allow.
+
+**QEMU does allow it.** `-netdev user` is a NAT inside QEMU, with DHCP, DNS
+and a gateway of its own, and needs no privileges. The Makefile's `NET` knob
+adds `-netdev user,... -device virtio-net-pci` in place of `-net none`;
+`./corrode` already had a `NET=1` for the container's network and now also
+forwards it to the Makefile. Both ends must be on, and the default is as it was.
+
+**The path.** `netstack/` (new, `no_std`, host-testable, 66 tests) is bytes
+in and bytes out: wire formats (`wire`), DHCP, DNS, a TCP client state
+machine (`tcp`: retransmission with backoff, in-order delivery, a fixed
+four-segment window, FIN handling both ways, sequence wrap), HTTP/1.0 with
+chunked bodies (`http`), and `Stack`, which joins them behind `input(frame)`,
+`poll(time)` and `next_frame()`. Its tests play the whole network by hand,
+including lost frames. `virtio/src/net.rs` has the frame header. `user/virtio-net`
+brings the card up as the blk driver does (two queues, polled), runs the stack
+while someone is asking, and serves `abi::net`. `kernel/src/net.rs` finds the
+card, starts the driver with its device, BARs, queue memory, a heap pool, the
+log and an endpoint (checked: `network : the driver holds its card, its memory,
+and nothing else`) and gives the grants service the one send-only copy of the
+endpoint. `grants::NET` passes it on from that slot, narrowed to WRITE, with
+the same prompt as `ps`; with no card it answers `NO_NETWORK` and shows no
+prompt. The terminal's `ifconfig`, `ping`, `nslookup` and `fetch` call the
+driver over IPC (`user/terminal/src/net.rs`); text goes in 24 bytes a call and
+a page comes back 32 bytes a call.
+
+**What it is not.** No `https` (no TLS; `fetch` names that and does not try),
+no IPv6, no listening, no renewal of the DHCP lease, no out-of-order queue in
+TCP (an early segment is dropped and asked for again), no congestion control.
+The terminal blocks while a call is out (a name or a page can take seconds).
+A page is capped at 96 KiB. While nobody is asking, the driver is blocked and
+the card's receive queue fills and drops: a frame that matters is sent again
+by whoever wants it.
+
+**Checks.** `make test` runs the netstack tests. `make net-test` boots with a
+card and drives the terminal (answer the prompt, `ifconfig`, `ping`, a page
+fetched from `scripts/net-httpd.sh` through QEMU's `guestfwd`, https refused,
+a closed port, `revoke`), then boots with no card and checks the grant is
+refused with no prompt. Name lookups and `http://example.com/` are reported,
+not required, so a build machine with no internet does not fail it.
+
   nothing was committed to main or desktop-glass.
 - Decide on a key that survives a restart (76, four questions) and on the
   layer under the kernel (76, four questions); neither has code yet.
