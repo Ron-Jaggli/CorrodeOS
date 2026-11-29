@@ -3883,11 +3883,19 @@ Idle phases paint the same 3-4 frames per 2.9 s as before (not from motion).
 fade-test sets `motion.window_close = instant` (its fixed strip). Shrinking and
 edge-drag resizes stay immediate. Windows open at response 300 (was 340) to stay
 close to the old 250 ms feel.
+**Final run (2026-11-29, tip fdc6fd3, tree clean):** `./corrode iso` built;
+`./corrode test` 381 passed, 0 failed; boot tests, one at a time, all exit 0:
+zoom, fade, grow, snap, dock, minimize, switcher, notify, prompt, lock, resize,
+tile, magnify, magnify-setting, dock-menu, dock-windows, control, history,
+menu, passcode, search, show-desktop, title, shortcut, boot, and perf (no
+verdict line; it prints frame times, and its drag segments were again 1.8 to
+5.5 ms a frame, the same range as before and after in the numbers above, so no
+regression is claimed or ruled out beyond that noise).
 **Open:** the permission prompt's look was not captured (no prompt appeared in
-my capture runs); not rerun after the last two small edits: the full
-`./corrode test` and boot suite (kernel32/win/vault/usb tests untouched);
-some captured frames look torn (probably screendump vs present, unproven);
-no real hardware, only QEMU; no claim about perceived smoothness.
+my capture runs); kernel32/win/vault/usb and the other boot tests I did not
+list were not rerun (untouched by this branch); some captured frames look
+torn (probably screendump vs present, unproven); no real hardware, only QEMU;
+no claim about perceived smoothness.
 
 ## Loop state
 
@@ -4101,7 +4109,7 @@ nothing moves wakes nobody."
 7. [x] Polish: menu bar, dock, window chrome, prompt, lock screen, About
 8. [x] Before/after captures (`screenshot`, `demo-capture`) and the GIF
 9. [x] PROGRESS.md section and README
-10. [ ] Final full suite, report
+10. [x] Final full suite, report (2026-11-29, after the 21:24 stop of the first run; resumed by the user)
 
 Done so far (each its own commit; ran `./corrode test` and `iso` each time):
 - table: render/src/motion.rs, 29 rows, read from desktop.conf (`motion.NAME = ...`)
