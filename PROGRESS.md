@@ -4166,6 +4166,39 @@ no claim about perceived smoothness.
   - names longer than 98 bytes are refused (one ustar name field);
   - 24 bytes a call: reading a full 64 KiB `/tmp` is about 2,700 calls.
 
+## 111. Settings in the vault: open, waiting for a decision
+
+- Already true: Settings' choices survive a reboot. The theme's four
+  words, which carry the look, the dock (on, size, magnify) and the motion
+  speed, go to sector 0 of the disk through `store::SAVE` (store-test).
+  With a vault on that disk they are still written there in the clear.
+- Asked (docs/prompts/qol-1): keep them through the vault's sealed write
+  path. That path (`vault::reseal`) needs the passcode: the key is made
+  from it with 200,000 rounds of PBKDF2 and wiped as soon as the vault is
+  open (section 79), so after unlocking nothing in the kernel can seal
+  anything. PROGRESS has not decided how settings should be sealed, so this
+  stops here, as the prompt asks. Options:
+  1. **Keep the vault's key in kernel memory while it is open** (wiped on
+     shutdown; the lock screen does not shut the vault today), and seal
+     the settings into a small sealed record of their own (new nonce per
+     write, two slots, header last, as reseal does). Every change is kept
+     at once. Costs: the key stays in RAM for the session, which section
+     79 chose not to do.
+  2. **Seal them only when the passcode is given** (at unlock, and at a
+     passcode change): the settings of the last session are sealed at the
+     next unlock. Nothing new stays in memory. Costs: changes are lost if
+     the machine stops before the next unlock, and until then they are in
+     the clear on sector 0 anyway, which is what it was meant to stop.
+  3. **Ask for the passcode in Settings** to keep a change sealed. Costs:
+     a prompt for every look change.
+- Recommendation: 1, with the key wiped when the vault is shut (a
+  shutdown, or a future "lock and shut" Alt+L), because the files
+  themselves are already open in memory for the whole session, so a key
+  beside them adds little exposure, and it is the only option that keeps
+  every change sealed. Not implemented.
+- Without a vault nothing changes: the theme stays on sector 0, and the
+  log says "store : kept the theme on the disk", as today.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
