@@ -26,10 +26,14 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bar;
 pub mod chip;
 pub mod firmware;
 pub mod fwsec;
+pub mod probe;
 pub mod regs;
+#[cfg(any(test, feature = "sim"))]
+pub mod sim;
 pub mod vbios;
 
 /// Read a little-endian `u16` at `at`, or `None` past the end.
@@ -58,5 +62,7 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
 }
 
+#[cfg(test)]
+mod sim_tests;
 #[cfg(test)]
 mod tests;

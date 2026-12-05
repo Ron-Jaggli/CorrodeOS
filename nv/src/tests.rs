@@ -5,6 +5,7 @@
 use crate::chip::*;
 use crate::firmware::{self, BinHeader, HsFirmware, RiscvDescriptor};
 use crate::fwsec;
+use crate::sim;
 use crate::vbios::{self, DescriptorV3, Vbios};
 
 #[test]
@@ -52,93 +53,17 @@ struct Rom {
     fwsec_at: usize,
 }
 
-const PCI_AT_LEN: usize = 0x800;
-const EFI_LEN: usize = 0x400;
-const FWSEC_LEN: usize = 0x2000;
+const PCI_AT_LEN: usize = sim::VBIOS_PCI_AT_LEN;
 
-fn image_header(out: &mut [u8], code_type: u8, len: usize, last: bool) {
-    out[0] = 0x55;
-    out[1] = 0xaa;
-    out[0x18..0x1a].copy_from_slice(&0x40u16.to_le_bytes());
-    let pcir = &mut out[0x40..0x58];
-    pcir[0..4].copy_from_slice(b"PCIR");
-    pcir[4..6].copy_from_slice(&0x10deu16.to_le_bytes());
-    pcir[6..8].copy_from_slice(&0x2489u16.to_le_bytes());
-    pcir[0x0a..0x0c].copy_from_slice(&24u16.to_le_bytes());
-    pcir[0x10..0x12].copy_from_slice(&((len / 512) as u16).to_le_bytes());
-    pcir[0x14] = code_type;
-    pcir[0x15] = if last { 0x80 } else { 0 };
-}
-
+/// The VBIOS the simulator carries, built by hand (`sim::build_vbios`).
 fn rom() -> Rom {
-    let mut bytes = vec![0u8; PCI_AT_LEN + EFI_LEN + FWSEC_LEN];
-    let (pci_at, rest) = bytes.split_at_mut(PCI_AT_LEN);
-    let (efi, fwsec) = rest.split_at_mut(EFI_LEN);
-
-    image_header(pci_at, vbios::IMAGE_PCI_AT, PCI_AT_LEN, false);
-    // The BIT table, with two tokens: something else, then falcon data.
-    let bit = 0x100;
-    pci_at[bit..bit + 6].copy_from_slice(&[0xff, 0xb8, b'B', b'I', b'T', 0]);
-    pci_at[bit + 6..bit + 8].copy_from_slice(&0x0100u16.to_le_bytes());
-    pci_at[bit + 8] = 12;
-    pci_at[bit + 9] = 6;
-    pci_at[bit + 10] = 2;
-    pci_at[bit + 12..bit + 18].copy_from_slice(&[0x32, 1, 4, 0, 0, 0]);
-    let pointer_at: u16 = 0x200;
-    pci_at[bit + 18..bit + 24].copy_from_slice(&[vbios::BIT_FALCON_DATA, 2, 4, 0, 0, 0]);
-    pci_at[bit + 22..bit + 24].copy_from_slice(&pointer_at.to_le_bytes());
-
-    image_header(efi, vbios::IMAGE_EFI, EFI_LEN, false);
-    image_header(fwsec, vbios::IMAGE_FWSEC, FWSEC_LEN, true);
-
-    // Pointers count from the start of the PCI-AT image, as if FWSEC came
-    // straight after it.
-    let table = 0x100usize;
-    pci_at[pointer_at as usize..pointer_at as usize + 4]
-        .copy_from_slice(&((PCI_AT_LEN + table) as u32).to_le_bytes());
-    fwsec[table..table + 4].copy_from_slice(&[1, 4, 6, 2]);
-    let descriptor = 0x200usize;
-    fwsec[table + 4..table + 10].copy_from_slice(&[0x05, 0, 0, 0, 0, 0]);
-    fwsec[table + 10] = vbios::APPID_FWSEC_PROD;
-    fwsec[table + 12..table + 16]
-        .copy_from_slice(&((PCI_AT_LEN + descriptor) as u32).to_le_bytes());
-
-    // The descriptor: version 3, header covering two signatures.
-    let header_len = vbios::DESCRIPTOR_V3_LEN + 2 * vbios::SIGNATURE_LEN;
-    let d = &mut fwsec[descriptor..];
-    d[0..4].copy_from_slice(&(((header_len as u32) << 16) | 3 << 8 | 1).to_le_bytes());
-    let words: [u32; 8] = [0x500, 0x80, 0, 0, 0x300, 0, 0, 0x200];
-    for (i, word) in words.iter().enumerate() {
-        d[4 + 4 * i..8 + 4 * i].copy_from_slice(&word.to_le_bytes());
-    }
-    d[36..38].copy_from_slice(&0x0400u16.to_le_bytes());
-    d[38] = 3;
-    d[39] = 2;
-    // Signatures for fuse versions 1 and 3.
-    d[40..42].copy_from_slice(&0b1010u16.to_le_bytes());
-    for (index, fill) in [0xa1u8, 0xa3].iter().enumerate() {
-        let at = fwsec::signature_offset(index);
-        d[at..at + vbios::SIGNATURE_LEN].fill(*fill);
-    }
-
-    // The ucode: 0x300 bytes of code, then 0x200 of data whose application
-    // interface table names a DMEM mapper.
-    let ucode = descriptor + header_len;
-    let code = 0x300;
-    let u = &mut fwsec[ucode..];
-    // Interface table at the start of data (interface_offset 0).
-    u[code..code + 4].copy_from_slice(&[1, 4, 8, 1]);
-    u[code + 4..code + 8].copy_from_slice(&4u32.to_le_bytes());
-    u[code + 8..code + 12].copy_from_slice(&0x10u32.to_le_bytes());
-    // The mapper at data + 0x10, its command buffer at data + 0x80.
-    u[code + 0x10..code + 0x14].copy_from_slice(b"DMAP");
-    u[code + 0x18..code + 0x1c].copy_from_slice(&0x80u32.to_le_bytes());
-
+    let mut bytes = [0u8; sim::VBIOS_LEN];
+    let ucode_at = sim::build_vbios(&mut bytes);
     Rom {
-        bytes,
-        ucode_at: ucode,
+        bytes: bytes.to_vec(),
+        ucode_at,
         pci_at_len: PCI_AT_LEN,
-        fwsec_at: PCI_AT_LEN + EFI_LEN,
+        fwsec_at: PCI_AT_LEN + sim::VBIOS_EFI_LEN,
     }
 }
 

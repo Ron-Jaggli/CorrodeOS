@@ -4142,7 +4142,7 @@ against one may write to it.
   worktree, ignored) and Nova v6.18 on the web.
 
 1. [x] Setup and baseline
-2. [ ] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
+2. [x] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
 3. [ ] The framebuffer layout (`FbLayout`)
 4. [ ] `GspFwWprMeta`
 5. [ ] Radix3 page tables for the GSP image
@@ -4175,3 +4175,28 @@ Baseline (item 1, 2026-12-05):
   nvidia     : ring 3 parsed every firmware file it was handed     PASS
   nvidia     : no card was handed over; nothing more to look at
   ```
+
+Item 2 (2026-12-05, done 16:54): `nv::bar` (`BarRead`, `BarWrite: BarRead`),
+`nv::sim` (behind `cfg(test)` or the `sim` feature, which nothing enables
+yet), `nv::probe` (`identify`, `read_vbios`, over `BarRead`); `user/nvidia`
+wraps its `Mmio` in `Bar0`, which implements `BarRead` alone, and calls the
+probe. The hand-built VBIOS moved from `tests.rs` to `sim::build_vbios` so the
+simulator (and a later ring-3 dry run) can carry it.
+- How the split is checked: (1) a `compile_fail` doctest in `bar.rs` hands a
+  `BarRead`-only type to a function bounded on `BarWrite` (E0277), beside an
+  identical one that compiles with both; (2) `only_the_simulator_can_be_written`
+  walks every `.rs` file in the workspace and asserts the only `impl ... BarWrite
+  for` is in `nv/src/sim.rs`, and that `user/nvidia/src` has no `.write8/16/32/64(`
+  and no mention of `BarWrite`.
+- `probing_the_simulator_finds_a_ga104_and_writes_nothing`: GA104, 8192 MiB,
+  progress 0xff, the VBIOS read back byte for byte, FWSEC descriptor at 0x200;
+  the access log holds zero writes and only reads of the five identity
+  registers (in Nova's order) and the PROM window.
+- **Choice:** the simulator has no heap: a fixed 512-entry register file and a
+  `Recorder` trait (`Tally` counts, a `Vec` in host tests keeps every access),
+  so the same simulator can run in ring 3 later, where `user/nvidia` has no
+  heap pool.
+- **Choice:** `BarRead::read32` answers `DEAD` for misaligned or out-of-range
+  offsets instead of panicking as `Mmio` does; the real `Bar0` checks first.
+- Ran: `./corrode test` 390 passed, 0 failed, 6 ignored (`corrode-nv` 22 unit +
+  2 doc); `./corrode boot-test` the same `nvidia :` lines, 206 PASS, no FAIL.
