@@ -4046,6 +4046,27 @@ no claim about perceived smoothness.
   - there is no key that opens the desktop menu itself; once it is open
     every row is reachable from the keyboard.
 
+## 107. The clock from the RTC, checked at a fixed date
+
+- The RTC was already read once at boot (section 17); what was missing was
+  a check that could fail. The decoding moved from `kernel/src/rtc.rs` to
+  `corrode_theme::clock::rtc_unix`, unchanged in what it accepts but for
+  two refusals it lacked (hour 0 in 12-hour mode, minute or second past
+  59), so the host tests can reach it: BCD and binary, 24-hour and 12-hour
+  (PM in the hour's top bit; 12 AM is midnight, 12 PM noon), a board with
+  no century register, and readings that are not a date. 389 host tests
+  PASS (381 before, +8).
+- The kernel's log line now says how the chip keeps time: "rtc :
+  2027-03-14 21:26:55 UTC (BCD register B 0x02)".
+- New `./corrode rtc-test`: QEMU's RTC set to `-rtc base=2027-03-14T21:26:53`;
+  the log has that date, and the menu bar reads "Sun 14 Mar  21:26"
+  (`build/rtc.png`). QEMU keeps its RTC in BCD, 24-hour, and has no switch
+  for the others, so those are checked on the host only.
+- The monotonic TSC clock is still the only thing motion samples; the RTC
+  only anchors the wall time shown.
+- Known gap (unchanged): no NTP, so the wall clock drifts with the
+  monotonic clock over long uptimes.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -815,6 +815,23 @@ nodock-test: iso
 	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
 	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
 	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# The wall clock comes from the CMOS RTC: QEMU's set to a fixed date,
+# Pi Day 2027 at 21:26:53 UTC, a Sunday. The kernel reads it once at boot
+# ("rtc : 2027-03-14 21:26:5x UTC"); the menu bar shows "Sun 14 Mar  21:2x"
+# (build/rtc.png). The modes the chip can keep (BCD or binary, 12 or 24
+# hour) are host-tested in theme/src/clock.rs: QEMU only offers one.
+RTC_BASE := 2027-03-14T21:26:53
+rtc-test: iso
+	@rm -f build/rtc.ppm build/rtc.png
+	@( sleep $(SHOT_DELAY); sleep 1; echo "screendump build/rtc.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) -rtc base=$(RTC_BASE) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -a "^rtc " $(OUT)/serial.log || echo "rtc-test: the kernel said nothing about the clock"
+	@grep -aqE "^rtc        : 2027-03-14 21:2[67]:[0-9][0-9] UTC" $(OUT)/serial.log \
+	    && echo "rtc-test: the wall clock is the RTC's fixed date        PASS" \
+	    || echo "rtc-test: the wall clock is the RTC's fixed date        FAIL"
+	@test -s build/rtc.ppm && pnmtopng build/rtc.ppm > build/rtc.png 2>/dev/null && rm -f build/rtc.ppm && echo "wrote build/rtc.png" || true
 
 # A terminal from the dock and one from the desktop menu's New Terminal
 # (a second click on the dock's icon only brings the first forward): the

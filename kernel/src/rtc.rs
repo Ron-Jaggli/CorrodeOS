@@ -49,51 +49,23 @@ pub fn init() {
         reading = again;
     }
     let status_b = register(0x0b);
-    let bcd = status_b & 0x04 == 0;
-    let decode = |value: u8| -> i64 {
-        if bcd {
-            ((value >> 4) * 10 + (value & 0x0f)) as i64
-        } else {
-            value as i64
-        }
-    };
-    let [second, minute, hour_raw, day, month, year, century] = reading;
-    // 12-hour mode keeps PM in the hour's top bit.
-    let pm = status_b & 0x02 == 0 && hour_raw & 0x80 != 0;
-    let mut hour = decode(hour_raw & 0x7f);
-    if status_b & 0x02 == 0 {
-        hour = hour % 12 + if pm { 12 } else { 0 };
-    }
-    let century = match decode(century) {
-        19..=21 => decode(century),
-        _ => 20,
-    };
-    let year = century * 100 + decode(year);
-    let (month, day) = (decode(month), decode(day));
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 2000 {
+    // BCD or binary, 12 or 24 hour, as status register B says: decoded in
+    // corrode_theme::clock, where the host tests check every mode.
+    let Some(unix) = corrode_theme::clock::rtc_unix(reading, status_b) else {
         crate::println!("rtc        : the clock reads nonsense -- no wall time");
         return;
-    }
-    let days = days_from_civil(year, month as u32, day as u32);
-    let unix = days * 86_400 + hour * 3600 + decode(minute) * 60 + decode(second);
+    };
     AT_NS.store(crate::time::now_ns(), Ordering::Relaxed);
     UNIX.store(unix, Ordering::Release);
+    let (year, month, day) = corrode_theme::clock::civil(unix.div_euclid(86_400));
+    let second_of_day = unix.rem_euclid(86_400);
     crate::println!(
-        "rtc        : {year}-{month:02}-{day:02} {hour:02}:{:02}:{:02} UTC",
-        decode(minute),
-        decode(second)
+        "rtc        : {year}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC ({} register B {status_b:#04x})",
+        second_of_day / 3600,
+        second_of_day / 60 % 60,
+        second_of_day % 60,
+        if status_b & 0x04 == 0 { "BCD" } else { "binary" },
     );
-}
-
-/// Days since 1970 of a date: Howard Hinnant's `days_from_civil`.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year.rem_euclid(400);
-    let mp = (month as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// The wall clock as seconds since 1970 and the monotonic nanosecond it was

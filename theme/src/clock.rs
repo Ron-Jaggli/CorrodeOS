@@ -75,6 +75,58 @@ impl core::fmt::Write for Writer<'_> {
     }
 }
 
+/// Days since 1970 of a date: Howard Hinnant's `days_from_civil`, the
+/// inverse of [`civil`].
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year.rem_euclid(400);
+    let mp = (month as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// A reading of the CMOS real-time clock, as seconds since 1970: `regs`
+/// are registers 0x00, 0x02, 0x04, 0x07, 0x08, 0x09 and 0x32 (second,
+/// minute, hour, day, month, year, century) and `status_b` register 0x0b,
+/// which says how they are kept. Bit 2 set: binary, else BCD. Bit 1 set:
+/// 24-hour, else 12-hour with PM in the hour's top bit (12 AM is midnight,
+/// 12 PM noon). `None` for a reading that is not a date.
+pub fn rtc_unix(regs: [u8; 7], status_b: u8) -> Option<i64> {
+    let bcd = status_b & 0x04 == 0;
+    let decode = |value: u8| -> i64 {
+        if bcd {
+            ((value >> 4) * 10 + (value & 0x0f)) as i64
+        } else {
+            value as i64
+        }
+    };
+    let [second, minute, hour_raw, day, month, year, century] = regs;
+    let twelve = status_b & 0x02 == 0;
+    let mut hour = decode(hour_raw & if twelve { 0x7f } else { 0xff });
+    if twelve {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + if hour_raw & 0x80 != 0 { 12 } else { 0 };
+    }
+    // Not every board keeps a century register; 0x32 is the common one.
+    let century = match decode(century) {
+        century @ 19..=21 => century,
+        _ => 20,
+    };
+    let year = century * 100 + decode(year);
+    let (month, day, minute, second) = (decode(month), decode(day), decode(minute), decode(second));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 2000
+        || !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month as u32, day as u32);
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +157,63 @@ mod tests {
             ..utc
         };
         assert_eq!(format(unix, &east, &mut buffer), "Fri 20 Nov  01:05");
+    }
+
+    // 2027-03-14 21:26:53 UTC.
+    const PI_DAY: i64 = 1_805_059_613;
+
+    #[test]
+    fn days_from_civil_inverts_civil() {
+        for days in [-1, 0, 11_016, 20_776, 21_000, 100_000] {
+            let (y, m, d) = civil(days);
+            assert_eq!(days_from_civil(y, m, d), days);
+        }
+    }
+
+    #[test]
+    fn rtc_bcd_24_hour() {
+        let regs = [0x53, 0x26, 0x21, 0x14, 0x03, 0x27, 0x20];
+        assert_eq!(rtc_unix(regs, 0x02), Some(PI_DAY));
+    }
+
+    #[test]
+    fn rtc_binary_24_hour() {
+        let regs = [53, 26, 21, 14, 3, 27, 20];
+        assert_eq!(rtc_unix(regs, 0x06), Some(PI_DAY));
+    }
+
+    #[test]
+    fn rtc_bcd_12_hour_pm() {
+        // 9 PM: 0x09 with the top bit.
+        let regs = [0x53, 0x26, 0x89, 0x14, 0x03, 0x27, 0x20];
+        assert_eq!(rtc_unix(regs, 0x00), Some(PI_DAY));
+    }
+
+    #[test]
+    fn rtc_binary_12_hour_pm() {
+        let regs = [53, 26, 0x80 | 9, 14, 3, 27, 20];
+        assert_eq!(rtc_unix(regs, 0x04), Some(PI_DAY));
+    }
+
+    #[test]
+    fn rtc_12_hour_midnight_and_noon() {
+        let midnight = rtc_unix([0, 0, 0x12, 0x14, 0x03, 0x27, 0x20], 0x00).unwrap();
+        let noon = rtc_unix([0, 0, 0x92, 0x14, 0x03, 0x27, 0x20], 0x00).unwrap();
+        assert_eq!(midnight % 86_400, 0);
+        assert_eq!(noon % 86_400, 12 * 3600);
+    }
+
+    #[test]
+    fn rtc_without_a_century_register_is_this_century() {
+        let regs = [0x53, 0x26, 0x21, 0x14, 0x03, 0x27, 0x00];
+        assert_eq!(rtc_unix(regs, 0x02), Some(PI_DAY));
+    }
+
+    #[test]
+    fn rtc_nonsense_is_refused() {
+        assert_eq!(rtc_unix([0; 7], 0x02), None); // month 0
+        assert_eq!(rtc_unix([0x61, 0, 0, 1, 1, 0x27, 0x20], 0x02), None); // second 61
+        assert_eq!(rtc_unix([0, 0, 0x00, 1, 1, 0x27, 0x20], 0x00), None); // hour 0 in 12-hour mode
+        assert_eq!(rtc_unix([0, 0, 0x24, 1, 1, 0x27, 0x20], 0x02), None); // hour 24
     }
 }
