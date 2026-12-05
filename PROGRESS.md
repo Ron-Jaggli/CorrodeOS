@@ -4144,7 +4144,7 @@ against one may write to it.
 1. [x] Setup and baseline
 2. [x] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
 3. [x] The framebuffer layout (`FbLayout`)
-4. [ ] `GspFwWprMeta`
+4. [x] `GspFwWprMeta`
 5. [ ] Radix3 page tables for the GSP image
 6. [ ] Falcon operations over the traits
 7. [ ] Booter: signature by fuse version, SEC2 load plan
@@ -4224,3 +4224,23 @@ GA102+). Pure arithmetic with checked subtraction: too little memory is
   `--nocapture`, to see what the real-file tests print.
 - Ran: `./corrode test` 397 passed, 0 failed, 6 ignored; `./corrode nv-test`
   29 + 2 doc passed, the real-file layout printed. No boot path changed.
+
+Item 4 (2026-12-05, done 17:03): `nv::wpr` -- `GspFwWprMeta::new(layout,
+elf_size, bootloader_size, &RiscvDescriptor, signature_size, Sysmem)`,
+`encode() -> [u8; 256]` (every byte written, unions and padding zero) and
+`decode`, which refuses short input, the wrong magic and an unknown revision.
+Layout from OpenRM `gsp_fw_wpr_meta.h`; values as Nova v6.19's
+`GspFwWprMeta::new` fills them (v6.18 has none), matching OpenRM's
+`kgspCalculateFbLayout_TU102`.
+- **Choice:** the offsets are checked against the header itself, not against
+  numbers copied from it: `nv/src/c_layout.rs` (test only) lays out a C
+  `typedef struct` as x86_64 C does (Nv* scalars, arrays, `#define` lengths,
+  nested and anonymous unions). It reads `ref-ogkm/` in the worktree -- a copy,
+  ignored like `firmware/`, never committed -- and skips with a note without it.
+  All 34 named fields and the 256-byte size match.
+- Tests (`wpr_tests.rs`, 4, plus `c_layout`'s own): offsets and size against
+  the header; the 8 GiB layout encoded field by field; every truncation and
+  every single-byte corruption of the 256 bytes either refused or read back
+  unchanged; the meta for the real files (signatures 4096 bytes).
+- Ran: `./corrode test` 402 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  34 + 2 doc, header check printed "all at the offsets ref-ogkm's header gives".
