@@ -4199,6 +4199,45 @@ no claim about perceived smoothness.
 - Without a vault nothing changes: the theme stays on sector 0, and the
   log says "store : kept the theme on the disk", as today.
 
+## 112. Memory comes back after every window: proved, on both GPUs
+
+- What the prompt (docs/prompts/qol-3) asked for was mostly done already:
+  under `GPU=virtio` the driver forgets a closed window's surface
+  (`gpu::FORGET`, section 30), and a finished task's page tables, frames
+  and capabilities are given back and its kernel stack (guard page and
+  all, still mapped) reused (sections 86-87). What was missing was a test
+  that watches the frames and fails if they do not come back.
+- The desk now logs the free frames as each window opens ("frames : N
+  free as window W opened"); by then the last program's task has been
+  reaped, at its successor's spawn.
+- New `./corrode frames-test`: a terminal from the dock and `exit`,
+  `CHURN_ROUNDS` (30) times. Over the second half (after the heap and the
+  surface pool have warmed up) the free count must stay within
+  `FRAMES_SLACK` (8) frames.
+  - default GPU: 113405 free at the first window, then 112014 at every
+    one of the other thirty. PASS.
+  - `GPU=virtio`, one test at a time: 107730, then 106337 (106343 twice):
+    the surface pool grew by one surface and stayed. PASS.
+  - With a deliberate leak of one frame per window (reverted): 111999 at
+    the 15th, 111983 at the last. FAIL, as it must.
+- Under `GPU=virtio` the pool can grow by a surface or a few (1393 frames
+  each, a full screen's room): a new window may open before the painter,
+  asleep because nothing moved, has had the driver forget the last one's
+  surface. It is bounded by the surface table (16) and reused after, never
+  a leak per window; freeing a surface outright needs a TLB shootdown,
+  which this kernel does not have (section 86's choice for stacks too).
+- Found: under `GPU=virtio`, three guests side by side fail churn-test,
+  surfaces-test and frames-test on timing alone (the terminal opens too
+  slowly for the scripted keys); one at a time all three PASS. The runner
+  now runs boot tests one at a time under `GPU=virtio`, and says so.
+- What was checked for safety: nothing new frees memory. The reaping is
+  section 86's (a finished task whose CPU has left it, in task context,
+  before a spawn); surfaces are retired as section 10 set out (program
+  finished, layers out of the scene, renderer and driver detached,
+  capability deleted).
+- README: the "Not yet" line no longer says frames are never reclaimed.
+- Known gap: kernel stacks and surfaces are reused, not freed.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

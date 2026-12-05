@@ -1723,6 +1723,10 @@ impl Desk {
         let is_files = !docked && managed.name == "Files";
         self.windows.push(managed);
         println!("desktop    : window {} opened, {} open", window, self.windows.len());
+        // What frames-test watches across many windows opened and closed:
+        // after each open the last program's task has been reaped (at its
+        // spawn), so the count should come back to the same place.
+        println!("frames     : {} free as window {} opened", crate::mm::frame::stats().0, window);
         if let (true, Some(words)) = (is_files, self.reveal) {
             self.reveal = None;
             crate::windows::push(window, window::REVEAL, words);

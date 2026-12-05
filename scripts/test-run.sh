@@ -32,6 +32,13 @@ JOBS=${JOBS:-1}
 TBL=scripts/tests.tbl
 case "$JOBS" in ''|*[!0-9]*|0) echo "test-run: JOBS must be a number of at least 1, not '$JOBS'" >&2; exit 2;; esac
 [ "$MODE" = quick ] || [ "$MODE" = all ] || { echo "usage: test-run.sh quick|all" >&2; exit 2; }
+# Under GPU=virtio a terminal takes long enough to open that guests run
+# side by side fail on timing alone (churn, surfaces and frames tests all
+# FAIL at -j 3 and PASS one at a time, PROGRESS 112): one at a time there.
+if [ "${GPU:-std}" = virtio ] && [ "$JOBS" -gt 1 ]; then
+    echo "test-run: GPU=virtio runs one boot test at a time (asked for $JOBS): side by side they fail on timing"
+    JOBS=1
+fi
 
 # --- the table -----------------------------------------------------------
 names=(); modes=(); paths=()

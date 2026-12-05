@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: frames-test tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -1304,6 +1304,33 @@ shortcut-test: iso
 	    && echo "shortcut-test: switch, minimize, settings, close        PASS" \
 	    || echo "shortcut-test: switch, minimize, settings, close        FAIL"
 	@test -s build/shortcut.ppm && pnmtopng build/shortcut.ppm > build/shortcut.png 2>/dev/null && rm -f build/shortcut.ppm && echo "wrote build/shortcut.png" || true
+
+# Memory comes back: a terminal from the dock, `exit`, CHURN_ROUNDS times,
+# and the free frames the kernel counts as each window opens (by then the
+# last terminal's task has been reaped). The first half warms up: the heap
+# grows, and under GPU=virtio the surface pool grows by a surface or three
+# (a new window can open before the painter has had the driver forget the
+# last one's). Over the second half the count must stay within
+# FRAMES_SLACK: a leak of one frame a round fails it over fifteen rounds.
+CHURN_ROUNDS ?= 30
+FRAMES_SLACK ?= 8
+FRAMES_HALF = $(shell echo $$(( $(CHURN_ROUNDS) / 2 )))
+frames-test: iso
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   for round in $$(seq $(CHURN_ROUNDS)); do \
+	       echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.2; \
+	       for key in e x i t ret; do echo "sendkey $$key"; sleep 0.1; done; sleep 0.8; \
+	   done; echo quit ) \
+	  | timeout --foreground 240 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -ao "^frames     : [0-9]* free as window" $(OUT)/serial.log | awk '{print $$3}' > $(OUT)/frames-free.txt
+	@n=$$(wc -l < $(OUT)/frames-free.txt); \
+	 first=$$(sed -n 1p $(OUT)/frames-free.txt); half=$$(sed -n $(FRAMES_HALF)p $(OUT)/frames-free.txt); last=$$(tail -1 $(OUT)/frames-free.txt); \
+	 echo "frames-test: $$n windows; free frames at the 1st $$first, the $(FRAMES_HALF)th $$half, the last $$last"; \
+	 test "$$n" -ge $(CHURN_ROUNDS) && test -n "$$half" && test $$(( half - last )) -le $(FRAMES_SLACK) \
+	    && echo "frames-test: free frames come back after every window  PASS" \
+	    || echo "frames-test: free frames come back after every window  FAIL"
 
 # Open a terminal from the dock and type exit in it, twenty times: more
 # windows than there are surfaces, so it passes only if a closed window's

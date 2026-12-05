@@ -509,7 +509,13 @@ manager that focuses, raises and drags windows, and two programs -- a panel
 with a launcher button and a clock, and a terminal -- that ask for their own
 windows and memory. See "The desktop" below.
 
-Not yet: migrating a task between CPUs, reclaiming frames and stacks.
+A finished program's frames and page tables are given back, and its kernel
+stack and its windows' surfaces go to the next program that needs them
+(`./corrode frames-test`: thirty windows opened and closed, and the free
+frames come back to the same count).
+
+Not yet: migrating a task between CPUs; freeing kernel stacks and surfaces
+outright rather than reusing them, which needs a TLB shootdown.
 
 ### Motion
 
