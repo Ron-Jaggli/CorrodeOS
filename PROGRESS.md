@@ -3986,6 +3986,28 @@ no claim about perceived smoothness.
 - Known gap: Alt+Space search itself still needs the dock: it searches the
   dock's apps ("no dock to search").
 
+## 105. Windows that say which one they are
+
+- Two terminals used to look alike in the switcher and on their title bars.
+  Now a window gets a number when it opens: the smallest one no open window
+  with its title has. The second terminal is shown as "Terminal 2"
+  ("Terminal 2 - /etc" with its folder), on its title bar, in Alt+Tab (which
+  draws the title bar's own stencil) and in the desktop menu's new list.
+- At display time only (`windows::display_title`, used by `caption`): the
+  title the program sent is unchanged and is still what the dock, Quit,
+  notifications and the reserved-title check match on. The number is kept
+  until the window closes, so nothing renumbers under the person: close
+  "Terminal" and "Terminal 2" stays "Terminal 2"; the next terminal takes
+  the free 1. Docked windows, popovers and covers get none.
+- Which windows are open is asked of the tasks before the table's lock is
+  taken (the order `titled` already uses, so no lock nests in another);
+  any window made in between counts as open, so two opening at once on two
+  CPUs cannot both get the same number.
+- "desktop : window N is shown as "Terminal 2"" in the log. Checked by the
+  new windowlist-test (section 106): a second terminal is "Terminal 2"; the
+  first exits; the next is "Terminal" while the other keeps its 2. title-test,
+  switcher-test and dock-windows-test still PASS.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

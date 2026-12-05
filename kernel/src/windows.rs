@@ -47,6 +47,12 @@ pub struct Window {
     title: [u8; 8],
     /// What it says after the title: the program's to set, any time.
     subtitle: [u8; 24],
+    /// Which of the open windows with its title it is, from 1, given when
+    /// it opens and kept until it closes: the second terminal is shown as
+    /// "Terminal 2" and stays that when the first one goes. Display only;
+    /// `title` is what the program sent and what everything matches on.
+    /// 0 for windows that are not listed (docked, popovers, covers).
+    ordinal: u16,
     /// The task that asked for it. When it finishes, the window goes.
     owner: usize,
     events: VecDeque<(u64, [u64; 4])>,
@@ -152,8 +158,24 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         );
     }
     let surface = surface::create_with_room(width, height, room)?;
+    // Its number among the open windows with its title: the smallest one
+    // none of them has. Which windows are open is asked of the tasks before
+    // taking the table's lock; any window made since then counts as open.
+    let listed = !docked && !popover && !cover;
+    let (seen, mut taken) = if listed { numbers_taken(title) } else { (0, Vec::new()) };
     let index = without_interrupts(|| {
         let mut table = TABLE.lock();
+        let ordinal = if listed {
+            taken.extend(
+                table[seen.min(table.len())..]
+                    .iter()
+                    .filter(|window| window.title == title && window.ordinal != 0)
+                    .map(|window| window.ordinal),
+            );
+            (1..).find(|n| !taken.contains(n)).unwrap_or(1)
+        } else {
+            0
+        };
         table.push(Window {
             surface,
             width,
@@ -167,6 +189,7 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
             // Printable ASCII only: a title is drawn, never interpreted.
             title,
             subtitle: [0; 24],
+            ordinal,
             owner,
             events: VecDeque::new(),
             waiter: NOBODY,
@@ -174,7 +197,30 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         table.len() - 1
     });
     without_interrupts(|| NEW.lock().push(index));
+    if listed {
+        crate::println!("desktop    : window {index} is shown as {:?}", display_title(index));
+    }
     Some(index)
+}
+
+/// The numbers the open windows titled `title` have, and how many windows
+/// the table held when it was asked.
+fn numbers_taken(title: [u8; 8]) -> (usize, Vec<u16>) {
+    let (seen, candidates): (usize, Vec<(u16, usize)>) = without_interrupts(|| {
+        let table = TABLE.lock();
+        let candidates = table
+            .iter()
+            .filter(|window| window.title == title && window.ordinal != 0)
+            .map(|window| (window.ordinal, window.owner))
+            .collect();
+        (table.len(), candidates)
+    });
+    let taken = candidates
+        .into_iter()
+        .filter(|(_, owner)| !matches!(task::state_of(*owner), Some(State::Finished) | None))
+        .map(|(ordinal, _)| ordinal)
+        .collect();
+    (seen, taken)
 }
 
 /// The live windows titled `title` (8 bytes, as stored), oldest first.
@@ -286,7 +332,7 @@ pub fn take_retitled() -> Vec<usize> {
 /// What a window's title bar shows: its title, and its subtitle if it has
 /// one.
 pub fn caption(index: usize) -> alloc::string::String {
-    let mut caption = title(index);
+    let mut caption = display_title(index);
     let subtitle = without_interrupts(|| TABLE.lock().get(index).map(|window| window.subtitle));
     let subtitle: alloc::string::String = subtitle
         .unwrap_or([0; 24])
@@ -324,6 +370,18 @@ pub fn title(index: usize) -> alloc::string::String {
         .take_while(|byte| **byte != 0)
         .map(|byte| *byte as char)
         .collect()
+}
+
+/// What the person sees as a window's title: its title, and its number
+/// after it if another window with that title was open when it opened
+/// ("Terminal 2"). The program's own title is unchanged.
+pub fn display_title(index: usize) -> alloc::string::String {
+    let mut shown = title(index);
+    let ordinal = without_interrupts(|| TABLE.lock().get(index).map_or(0, |window| window.ordinal));
+    if ordinal > 1 && !shown.is_empty() {
+        shown.push_str(&alloc::format!(" {ordinal}"));
+    }
+    shown
 }
 
 /// The title of the first window `owner` opened, if it has one.

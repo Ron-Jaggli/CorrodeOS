@@ -1432,7 +1432,7 @@ impl Desk {
         let fitted = self
             .draw_title(renderer, &caption)
             .filter(|(_, width)| *width + 2 * 80 <= self.windows[index].width)
-            .or_else(|| self.draw_title(renderer, &crate::windows::title(window)));
+            .or_else(|| self.draw_title(renderer, &crate::windows::display_title(window)));
         let Some((slot, width)) = fitted else {
             return;
         };
