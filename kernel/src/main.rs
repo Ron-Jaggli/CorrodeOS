@@ -248,6 +248,7 @@ pub extern "C" fn kmain() -> ! {
     program_checks();
     verdigris::checks();
     orphan_checks();
+    timeout_checks();
     #[cfg(not(feature = "user-test"))]
     {
         device_checks();
@@ -3197,6 +3198,125 @@ fn orphan_checks() {
         }
         check("ipc", name, handed && ORPHAN_CALLS[which].load(core::sync::atomic::Ordering::SeqCst) == 1);
     }
+}
+
+/// How each timeout check's caller came back, as [`timeout_checks`] reads
+/// it: 0 not yet, then 1 + what it saw.
+static TIMEOUT_SEEN: [core::sync::atomic::AtomicU64; 3] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+/// What the late server's reply to the call that timed out came back as:
+/// 0 not yet, 1 refused as stale, 2 anything else.
+static TIMEOUT_LATE_REPLY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Set when the checks are over: the servers that never answer then end.
+static TIMEOUT_OVER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// What a caller saw: a timeout (1), an answer labelled 222 (2), anything
+/// else (3).
+const SAW_TIMEOUT: u64 = 1;
+const SAW_FRESH: u64 = 2;
+const SAW_OTHER: u64 = 3;
+
+/// A live server that never answers holds its caller only until the
+/// deadline of `ipc::call_until`: one that never takes the call, one that
+/// takes it and sleeps, and one that answers too late -- whose late answer
+/// must be refused as stale and never read as the answer to the caller's
+/// next call.
+fn timeout_checks() {
+    use core::sync::atomic::Ordering::SeqCst;
+    const MS: u64 = 1_000_000;
+    fn nap(ms: u64) {
+        if task::sleep_until(time::now_ns() + ms * MS) {
+            task::yield_now();
+        }
+    }
+    fn until_over() {
+        while !TIMEOUT_OVER.load(SeqCst) {
+            nap(10);
+        }
+    }
+    extern "C" fn never_takes() {
+        until_over();
+    }
+    extern "C" fn takes_and_sleeps() {
+        let _ = ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY));
+        until_over();
+    }
+    extern "C" fn answers_late() {
+        if ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY)).is_err() {
+            return;
+        }
+        // Past the caller's 50 ms.
+        nap(120);
+        let late = ipc::reply(ORPHAN_REPLY, ipc::Message { label: 111, words: [0; 4] }, None);
+        TIMEOUT_LATE_REPLY.store(if late == Err(cap::CapError::Stale) { 1 } else { 2 }, SeqCst);
+        let _ = cap::delete(ORPHAN_REPLY);
+        // The caller's next call: answered at once.
+        if ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY)).is_ok() {
+            let _ = ipc::reply(ORPHAN_REPLY, ipc::Message { label: 222, words: [0; 4] }, None);
+        }
+    }
+    fn saw(answer: Result<ipc::Received, cap::CapError>) -> u64 {
+        match answer {
+            Err(cap::CapError::TimedOut) => SAW_TIMEOUT,
+            Ok(answer) if answer.message.label == 222 => SAW_FRESH,
+            _ => SAW_OTHER,
+        }
+    }
+    fn caller(which: usize) {
+        let asked = time::now_ns();
+        let first = saw(ipc::call_until(ORPHAN_SLOT, ipc::Message::EMPTY, None, None, asked + 50 * MS));
+        let waited = time::now_ns() - asked;
+        // Timed out, and not long after the deadline: a tick or so.
+        let first = if first == SAW_TIMEOUT && !(50 * MS..500 * MS).contains(&waited) { SAW_OTHER } else { first };
+        if which < 2 {
+            TIMEOUT_SEEN[which].store(1 + first, SeqCst);
+            return;
+        }
+        // The late server: wait out its late reply, then call again.
+        while TIMEOUT_LATE_REPLY.load(SeqCst) == 0 && time::now_ns() < asked + 2_000 * MS {
+            nap(10);
+        }
+        let second = saw(ipc::call(ORPHAN_SLOT, ipc::Message::EMPTY, None, None));
+        TIMEOUT_SEEN[2].store(1 + if first == SAW_TIMEOUT { second } else { SAW_OTHER }, SeqCst);
+    }
+    extern "C" fn calls_0() {
+        caller(0);
+    }
+    extern "C" fn calls_1() {
+        caller(1);
+    }
+    extern "C" fn calls_2() {
+        caller(2);
+    }
+    let cases: [(&str, extern "C" fn(), extern "C" fn(), u64); 3] = [
+        ("a call nobody takes times out, and is taken back", never_takes, calls_0, SAW_TIMEOUT),
+        ("a call taken and never answered times out", takes_and_sleeps, calls_1, SAW_TIMEOUT),
+        ("a late answer is stale; the next call gets its own", answers_late, calls_2, SAW_FRESH),
+    ];
+    let mut servers = alloc::vec::Vec::new();
+    for (which, (name, server, client, want)) in cases.into_iter().enumerate() {
+        let (server, client) = (task::spawn("ipc-slow", server), task::spawn("ipc-caller", client));
+        let (Some(server), Some(client)) = (server, client) else {
+            check("ipc", name, false);
+            continue;
+        };
+        let handed = cap::issue(ORPHAN_ENDPOINT, cap::Object::Endpoint(ipc::Endpoint::new()), cap::Rights::ALL).is_ok()
+            && cap::grant(server, ORPHAN_ENDPOINT, ORPHAN_SLOT, cap::Rights::READ).is_ok()
+            && cap::grant(client, ORPHAN_ENDPOINT, ORPHAN_SLOT, cap::Rights::WRITE).is_ok();
+        let _ = cap::delete(ORPHAN_ENDPOINT);
+        start_all(&[Some(server), Some(client)]);
+        servers.push(server);
+        let deadline = time::now_ns() + 3_000 * MS;
+        while TIMEOUT_SEEN[which].load(SeqCst) == 0 && time::now_ns() < deadline {
+            nap(10);
+        }
+        let late_ok = which < 2 || TIMEOUT_LATE_REPLY.load(SeqCst) == 1;
+        check("ipc", name, handed && late_ok && TIMEOUT_SEEN[which].load(SeqCst) == 1 + want);
+    }
+    // Let the servers that never answer end, so they can be reaped.
+    TIMEOUT_OVER.store(true, SeqCst);
 }
 
 /// Bootstrap's capability to the test blob, and the endpoint its reader

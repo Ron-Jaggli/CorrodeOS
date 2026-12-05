@@ -4238,6 +4238,58 @@ no claim about perceived smoothness.
 - README: the "Not yet" line no longer says frames are never reclaimed.
 - Known gap: kernel stacks and surfaces are reused, not freed.
 
+## 113. A call with a deadline
+
+- Section 90 closed the case of a server that has ended; a live server
+  that never answers still held its caller for good. New
+  `ipc::call_until` (and `SYS_CALL_UNTIL`, 23, the deadline in `r15`: a
+  number, no pointer) gives up when the monotonic clock reaches the
+  deadline, with a distinct error, `CapError::TimedOut` (`error::TIMED_OUT`,
+  13; `corrode_rt::Error::TimedOut`, `corrode_rt::call_until`).
+- How giving up stays clean:
+  - The waiting task sleeps with `wake_at` set to the deadline, as a
+    window's timed wait does, so the tick wakes it.
+  - A message no receiver has taken is taken back off the endpoint under
+    its lock (`withdraw`): a receiver either took it first or never sees
+    it, so no server is handed a call whose caller has gone.
+  - A message that was taken: the caller stops waiting on that call's
+    number, in the same uninterruptible step that would otherwise take an
+    answer, so an answer landing at that moment is either taken or
+    refused, never both. A late reply is refused as `Stale` by the one
+    comparison `reply` already makes, and cannot be read as the answer to
+    the caller's next call, which has another number.
+  - `wake_at` is cleared once the call is over, so it cannot wake a later
+    wait early.
+- Used where a hung driver or server would freeze the desktop first:
+  - the painter's calls to the display driver in ring 3
+    (`remote::call`, 2 s): a driver that stops answering costs frames,
+    reported once ("paint : the renderer failed"), and the desktop goes
+    on;
+  - Files' and the terminal's handshake with the runner when they start
+    a Windows program (`rt::win::run`, 5 s; "the desktop did not answer in
+    time"). The program's output was already bounded, at 10 s, by the
+    kernel's watcher.
+- Three new boot self-checks (servers that are alive and never answer):
+  "a call nobody takes times out, and is taken back", "a call taken and
+  never answered times out" (each within 50-500 ms of a 50 ms deadline),
+  and "a late answer is stale; the next call gets its own" (the server
+  answers 120 ms late and is refused `Stale`; the caller's next plain call
+  gets the server's next answer, 222, not the late 111). PASS. Without a
+  deadline each caller would wait for good and its check would FAIL at
+  its 3 s limit.
+- Found and fixed on the way (in section 103's runner): many existing
+  self-check names are long enough to run into their verdict
+  ("...minted forPASS"), and the runner looked for whitespace before
+  PASS/FAIL, so a failure in one of those would have gone unseen. It now
+  takes PASS or FAIL at the end of a line whatever comes before; over the
+  last full run that finds exactly the known failures.
+- Checked: boot-test, files-run-test, win-test; boot-test, zoom-test and
+  switcher-test under `GPU=virtio` (the painter's calls now have a
+  deadline), all PASS.
+- Known gap: only the calls named above have deadlines; others (the
+  launcher, the grants service, the store) still wait as long as their
+  server takes.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

@@ -105,7 +105,7 @@ use corrode_render::Rect;
 // The numbers themselves are in the `corrode-abi` crate, which ring 3
 // programs are built against too. One copy, so the two cannot disagree.
 pub use corrode_abi::{
-    FROM_HARDWARE, NO_SLOT, STATUS_BAD_SYSCALL, STATUS_OK, SYS_ALLOC, SYS_CALL, SYS_CLOCK,
+    FROM_HARDWARE, NO_SLOT, STATUS_BAD_SYSCALL, STATUS_OK, SYS_ALLOC, SYS_CALL, SYS_CALL_UNTIL, SYS_CLOCK,
     SYS_COMMIT, SYS_CONFIG_READ, SYS_CONFIG_WRITE, SYS_COPY, SYS_DELETE, SYS_EXIT, SYS_IDENTIFY,
     SYS_MAP, SYS_PHYSICAL, SYS_PORT_IN, SYS_PORT_OUT, SYS_RECV, SYS_REPLY, SYS_SEAL, SYS_SEND,
     SYS_SLEEP, SYS_STOP, SYS_UNSEAL, SYS_WAIT, SYS_YIELD,
@@ -218,7 +218,11 @@ pub fn dispatch(frame: &mut TrapFrame) -> *mut TrapFrame {
             frame.rax = status(ipc::reply(slot, message, transfer(frame)));
         }
 
-        SYS_CALL => match ipc::call(slot, message, transfer(frame), optional_slot(frame.r14)) {
+        SYS_CALL | SYS_CALL_UNTIL => match if frame.rax == SYS_CALL_UNTIL {
+            ipc::call_until(slot, message, transfer(frame), optional_slot(frame.r14), frame.r15)
+        } else {
+            ipc::call(slot, message, transfer(frame), optional_slot(frame.r14))
+        } {
             Ok(answer) => {
                 frame.rax = STATUS_OK;
                 frame.rdi = answer.from as u64;

@@ -348,6 +348,9 @@ pub enum CapError {
     Forged,
     /// The secure core is not there to ask.
     Unavailable,
+    /// A call with a deadline ([`crate::ipc::call_until`]) was not answered
+    /// by then. The server may still be alive; it just did not answer.
+    TimedOut,
 }
 
 impl CapError {
@@ -373,6 +376,7 @@ impl CapError {
             CapError::Invalid => error::INVALID,
             CapError::Forged => error::FORGED,
             CapError::Unavailable => error::UNAVAILABLE,
+            CapError::TimedOut => error::TIMED_OUT,
         }
     }
 }

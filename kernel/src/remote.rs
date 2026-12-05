@@ -125,6 +125,10 @@ impl RemoteRenderer {
     }
 }
 
+/// How long the painter waits for the display driver to answer one call.
+/// A frame is milliseconds of work for it, even under TCG.
+const DRIVER_WAIT_NS: u64 = 2_000_000_000;
+
 /// Call the driver and read its answer: a zero label is success, and the
 /// four words are whatever it returned.
 fn call(
@@ -132,7 +136,10 @@ fn call(
     message: Message,
     transfer: Option<(CapPtr, Rights)>,
 ) -> Result<[u64; 4], Error> {
-    let answer = ipc::call(endpoint, message, transfer, None).map_err(Error::Ipc)?;
+    // A driver that has stopped answering costs a frame, not the desktop:
+    // the painter reports the first failure and carries on.
+    let deadline = crate::time::now_ns().saturating_add(DRIVER_WAIT_NS);
+    let answer = ipc::call_until(endpoint, message, transfer, None, deadline).map_err(Error::Ipc)?;
     match answer.message.label {
         0 => Ok(answer.message.words),
         code => Err(Error::Driver(code)),

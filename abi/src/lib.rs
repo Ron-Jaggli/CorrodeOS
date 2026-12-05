@@ -42,6 +42,10 @@ pub const SYS_SEND: u64 = 2;
 /// Send and block for an answer. Needs WRITE, same as a send. `r14` is the
 /// slot a capability arriving in the answer should land in, or `NO_SLOT`.
 pub const SYS_CALL: u64 = 3;
+/// [`SYS_CALL`], giving up when the monotonic clock ([`SYS_CLOCK`]) reads
+/// `r15` nanoseconds: the status is then `error::TIMED_OUT`, and an answer
+/// that comes later is refused, never read as the answer to another call.
+pub const SYS_CALL_UNTIL: u64 = 23;
 /// Block until a message arrives on an endpoint capability. Needs READ.
 ///
 /// On an interrupt capability, block until the device signals: the message
@@ -172,6 +176,9 @@ pub mod error {
     pub const FORGED: u64 = 11;
     /// The secure core is not there to ask.
     pub const UNAVAILABLE: u64 = 12;
+    /// A call with a deadline ([`SYS_CALL_UNTIL`](super::SYS_CALL_UNTIL))
+    /// was not answered by then.
+    pub const TIMED_OUT: u64 = 13;
 }
 
 /// What a capability points at, as `SYS_IDENTIFY` reports it in bits 8 and

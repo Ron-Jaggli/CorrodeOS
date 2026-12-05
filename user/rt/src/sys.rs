@@ -19,6 +19,8 @@ pub struct Args {
     pub r13: u64,
     /// Where a capability in the answer to a call should land.
     pub r14: u64,
+    /// A call's deadline (`SYS_CALL_UNTIL`), on the monotonic clock.
+    pub r15: u64,
 }
 
 impl Args {
@@ -35,6 +37,7 @@ impl Args {
         r12: corrode_abi::NO_SLOT,
         r13: 0,
         r14: corrode_abi::NO_SLOT,
+        r15: 0,
     };
 }
 
@@ -76,6 +79,7 @@ pub fn call(number: u64, args: Args) -> Out {
             in("r12") args.r12,
             in("r13") args.r13,
             in("r14") args.r14,
+            in("r15") args.r15,
             options(nostack, preserves_flags),
         );
     }

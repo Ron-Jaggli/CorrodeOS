@@ -124,8 +124,8 @@ mkdir -p "$LOGS" build/par
 # The Makefile prints "name: what it checked   PASS" or "... FAIL" and never
 # fails its own exit status for a failed check, so read the verdicts.
 verdict() { # verdict LOG STATUS
-    if [ "$2" -ne 0 ] || grep -aqE '(^|[[:space:]])FAIL[[:space:]]*$' "$1"; then echo FAIL
-    elif grep -aqE '(^|[[:space:]])PASS[[:space:]]*$' "$1"; then echo PASS
+    if [ "$2" -ne 0 ] || grep -aqE 'FAIL[[:space:]]*$' "$1"; then echo FAIL
+    elif grep -aqE 'PASS[[:space:]]*$' "$1"; then echo PASS
     else echo RAN; fi
 }
 

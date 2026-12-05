@@ -46,6 +46,7 @@ impl NotStarted {
         match self {
             NotStarted::TooLong => "the command line is too long",
             NotStarted::NotTaken => "the desktop would not take the command line",
+            NotStarted::NoAnswer(crate::Error::TimedOut) => "the desktop did not answer in time",
             NotStarted::NoAnswer(_) => "the desktop did not answer",
             NotStarted::Refused(2) => "no such file",
             NotStarted::Refused(5) => "this program may not run one",
@@ -55,6 +56,9 @@ impl NotStarted {
     }
 }
 
+/// How long the runner has to take a program: loading one is milliseconds.
+const RUNNER_WAIT_NS: u64 = 5_000_000_000;
+
 /// Run what `text` says -- the program's absolute path, a line feed, and
 /// its arguments quoted as on Windows -- and give `each` its output: each
 /// piece of text, and whether it ends a line.
@@ -62,16 +66,19 @@ pub fn run(text: &str, mut each: impl FnMut(&str, bool)) -> Result<Ended, NotSta
     if text.len() > window::RUN_TEXT_MOST {
         return Err(NotStarted::TooLong);
     }
+    // The runner is the window server's: if it ever stopped answering, the
+    // program asking (Files, a terminal) must not stop with it.
+    let deadline = crate::now_ns().saturating_add(RUNNER_WAIT_NS);
     for chunk in text.as_bytes().chunks(32) {
         let mut bytes = [0u8; 32];
         bytes[..chunk.len()].copy_from_slice(chunk);
-        let taken = crate::call(app::RUNNER, Message::new(window::RUN_TEXT, words_of(&bytes)), None);
+        let taken = crate::call_until(app::RUNNER, Message::new(window::RUN_TEXT, words_of(&bytes)), None, deadline);
         if !taken.is_ok_and(|answer| answer.message.words[0] == 1) {
             return Err(NotStarted::NotTaken);
         }
     }
     let _ = crate::delete(app::PROGRAM);
-    let answer = crate::call(app::RUNNER, Message::new(window::RUN, [0; 4]), Some(app::PROGRAM))
+    let answer = crate::call_until(app::RUNNER, Message::new(window::RUN, [0; 4]), Some(app::PROGRAM), deadline)
         .map_err(NotStarted::NoAnswer)?
         .message
         .words;
