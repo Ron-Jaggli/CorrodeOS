@@ -4148,7 +4148,9 @@ against one may write to it.
 5. [x] Radix3 page tables for the GSP image
 6. [x] Falcon operations over the traits
 7. [x] Booter: signature by fuse version, SEC2 load plan
-8. [ ] The whole boot as a dry run (host transcript; `nvidia-test` in QEMU)
+8. [ ] The whole boot as a dry run -- split:
+   - 8a. [x] `nv::boot` end to end on the host, real files, transcript
+   - 8b. [ ] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
 9. [ ] GSP message queues
 10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
 11. [ ] What arming would take (design note)
@@ -4313,3 +4315,30 @@ else `Refused`). From Nova v6.18 `firmware/booter.rs`; the run from v6.19
   patched for every fuse version it has, and run on the simulated SEC2: 137
   IMEM and 98 DMEM transfers, 723 register writes.
 - Ran: `./corrode test` 420 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 8a (2026-12-05, done 17:19): `nv::boot::boot_gsp(bar: &mut impl
+BarWrite, clock, files, buffers, placement, report)` -- the boot in Nova
+v6.19 `Gsp::boot`'s order: identify, VBIOS, `FbLayout`, FWSEC-FRTS on the GSP
+falcon (WPR2 must not exist; FRTS command and fuse-chosen signature patched
+in; mailbox 0 must come back 0; then `NV_PBUS_SW_SCRATCH(0xe)` and WPR2's
+bounds checked against the layout), radix3 tables, `GspFwWprMeta`, GSP falcon
+reset and boot with the LIBOS address, Booter-load on SEC2, `FALCON_OS`, and
+a 5 s wait for the RISC-V core's `active_stat`. Buffers are the caller's (no
+heap); bus addresses are a `Placement` (`DRY_RUN`: made up). `Report` says
+how far it got and what it found; failures say the step.
+- The simulator's card side is **scripted, not emulated**
+  (`Sim::script_gsp_boot`): WPR2 appears over FRTS when the GSP falcon is
+  first started, and the RISC-V core goes active when SEC2 is; `FalconModel`
+  gained `script` (effects on the n-th start). The fuses read version 1.
+- Tests (`boot_tests.rs`, 4): end to end with firmware built by hand (an
+  ELF with `.fwimage`/`.fwsignature_ga10x`, a bootloader `nvfw`, the Booter
+  of item 7) -- every milestone write in order, writes only in the GSP and
+  SEC2 falcon windows; end to end with the **real files**, the same, and a
+  transcript written to `build/nvidia-dry-run.log` (1061 lines, every
+  register named, the 2817 PROM reads folded into one line): 3877 accesses,
+  3115 reads, 762 writes, last step `done`; ten failures, each stopping at
+  its step (dead card, WPR2 already there, no signature for the fuse, FWSEC
+  error, FRTS error, no WPR2, WPR2 misplaced, Booter refused, SEC2 hung,
+  RISC-V never active), with zero writes where it stops before writing;
+  buffers too small and files cut short: errors, no panics.
+- Ran: `./corrode test` 424 passed, 0 failed, 6 ignored; `./corrode nv-test`.

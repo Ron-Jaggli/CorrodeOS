@@ -14,7 +14,7 @@ fn put(file: &mut [u8], at: usize, value: u32) {
 /// 0x80, the load header with one app at 0xa0, and 0x400 bytes of payload
 /// at 0x100 -- 0x300 of code, 0x100 of data, the signature patched 0x40
 /// into the data. File fuse version 2, SEC2 (mask 1), ucode 3.
-fn file(signatures: u32) -> Vec<u8> {
+pub(crate) fn file(signatures: u32) -> Vec<u8> {
     let mut f = vec![0u8; 0x500];
     for (at, value) in [(0, 0x10de), (4, 1), (12, 0x20), (16, 0x100), (20, 0x400)] {
         put(&mut f, at, value);

@@ -102,6 +102,18 @@ pub struct FalconModel {
     pub dmem_transfers: u32,
     /// Times the CPU was started.
     pub starts: u32,
+    /// What the card does when this falcon is started for the `n`th time:
+    /// a scripted stand-in for what the program it ran would have done.
+    pub script: [Option<Effect>; 4],
+}
+
+/// One scripted change: when a falcon is started for the `at_start`th time
+/// (counting from 1), register `offset` becomes `value`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub at_start: u32,
+    pub offset: usize,
+    pub value: u32,
 }
 
 impl FalconModel {
@@ -117,6 +129,7 @@ impl FalconModel {
             imem_transfers: 0,
             dmem_transfers: 0,
             starts: 0,
+            script: [None; 4],
         }
     }
 }
@@ -194,6 +207,47 @@ impl<'a, R: Recorder> Sim<'a, R> {
         sim
     }
 
+    /// Script what a GA104 would do during [`crate::boot::boot_gsp`] when
+    /// the programs it runs succeed -- written by hand, not emulated:
+    ///
+    /// * the GSP falcon's first run is FWSEC-FRTS: WPR2 appears over
+    ///   `frts` and the FRTS error code is 0;
+    /// * SEC2's first run is Booter-load: the GSP's RISC-V core becomes
+    ///   active.
+    ///
+    /// Both falcons leave 0 in mailbox 0. The fuses read version 1 for
+    /// ucode 3 on the GSP and on SEC2 (the hand-built VBIOS's FWSEC has a
+    /// signature for it, as does the real `booter_load`).
+    pub fn script_gsp_boot(&mut self, frts: core::ops::Range<u64>) {
+        let field = |address: u64| ((address >> 12) as u32) << 4;
+        self.set(falcon::FUSE_OPT_FPF_GSP_UCODE1_VERSION + 8, 1);
+        self.set(falcon::FUSE_OPT_FPF_SEC2_UCODE1_VERSION + 8, 1);
+        if let Some(gsp) = self.falcon(falcon::GSP) {
+            gsp.script[0] = Some(Effect {
+                at_start: 1,
+                offset: crate::boot::PFB_PRI_MMU_WPR2_ADDR_LO,
+                value: field(frts.start),
+            });
+            gsp.script[1] = Some(Effect {
+                at_start: 1,
+                offset: crate::boot::PFB_PRI_MMU_WPR2_ADDR_HI,
+                value: field(frts.end),
+            });
+            gsp.script[2] = Some(Effect {
+                at_start: 1,
+                offset: crate::boot::PBUS_SW_SCRATCH_0E,
+                value: 0,
+            });
+        }
+        if let Some(sec2) = self.falcon(falcon::SEC2) {
+            sec2.script[0] = Some(Effect {
+                at_start: 1,
+                offset: falcon::GSP.base2 + crate::boot::RISCV_CPUCTL,
+                value: crate::boot::RISCV_CPUCTL_ACTIVE,
+            });
+        }
+    }
+
     /// The model of the falcon at `engine`, to set it up or look at it.
     pub fn falcon(&mut self, engine: Engine) -> Option<&mut FalconModel> {
         self.falcons
@@ -246,6 +300,11 @@ impl<'a, R: Recorder> Sim<'a, R> {
             }
             reg::CPUCTL | reg::CPUCTL_ALIAS if value & reg::CPUCTL_STARTCPU != 0 => {
                 model.starts += 1;
+                for effect in model.script.iter().flatten() {
+                    if effect.at_start == model.starts {
+                        self.set(effect.offset, effect.value);
+                    }
+                }
                 let cpuctl = self.peek(base + reg::CPUCTL) & reg::CPUCTL_ALIAS_EN;
                 if model.never_halts {
                     self.set(base + reg::CPUCTL, cpuctl);
