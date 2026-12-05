@@ -941,8 +941,8 @@ The short version, for reading first. The numbered log below has the detail.
   (`build/dock-menu.png`) and pick Quit Terminal; "quit asked 2
   window(s)". Full suite PASSes on both GPUs (23 checks each);
   input-test is 170 / 0 default, 177 / 0 virtio.
-- Known gap: no "Show All Windows" or list of open windows in the menu,
-  as macOS has.
+- ~~Known gap: no "Show All Windows" or list of open windows in the menu,
+  as macOS has.~~ Closed in section 106: the desktop menu lists them.
 - Screenshot: `build/progress-36-dock-menu.png`.
 
 ## 38. Tidying the docs
@@ -4007,6 +4007,44 @@ no claim about perceived smoothness.
   new windowlist-test (section 106): a second terminal is "Terminal 2"; the
   first exits; the next is "Terminal" while the other keeps its 2. title-test,
   switcher-test and dock-windows-test still PASS.
+
+## 106. A list of open windows in the desktop menu
+
+- The desktop's right-click menu ends with a Windows section: a row for
+  each open window, its dock tile's colour as a small icon, its title as
+  the person sees it ("Terminal 2 - /etc"), the one in front marked with a
+  dot, minimized ones dimmed. Up to ten rows, then "and N more (Alt+Tab)".
+  Click a row, or reach it with the arrows (Up from nothing wraps straight
+  to the last window) and press Return: the window comes to the front, back
+  from the dock if it was minimized.
+- One list, not two: the switcher's ordering is now a function,
+  `Desk::switch_order` (the one in front, then most recently in front,
+  then never in front, minimized last), which Alt+Tab and the menu both
+  call. When the desktop is right-clicked the desk takes that order as a
+  snapshot into `context` (beside what was clicked, which the menu already
+  asks for), so the menu shows the windows as they were when it opened.
+- Two window-server calls, shell endpoint only (`SHELL_ONLY`):
+  `window::WINDOWS` (100) answers the snapshot a row at a time, and
+  `window::RAISE_WINDOW` (101) raises one by id, and only an id the
+  snapshot listed, through the queue the dock menu's RAISE already uses.
+  **Choice:** 100 and 101 rather than the next free numbers, which another
+  branch in progress already uses (89, 90).
+- **Choice:** the list goes at the bottom of the menu. At the top it moved
+  every item below it, and Down-then-Return for New Terminal (surfaces-test)
+  and the hover positions menu-test uses would have picked a window instead.
+- New `./corrode windowlist-test`: a terminal from the dock, one from New
+  Terminal, the menu (`build/windowlist.png`), Up, Return raises the first
+  ("the menu brought window 1 forward"), it exits, another from New
+  Terminal, the menu again (`build/windowlist-after.png`). Its checks fail
+  without the list (no pick, no raise) or without section 105. menu-test,
+  surfaces-test, switcher-test, dock-windows-test, dock-menu-test,
+  title-test, shortcut-test, close-test and churn-test PASS beside it
+  (`test-all -j 3`).
+- Known gaps:
+  - the icon is the tile's colour, not the dock's glyph: the menu is a
+    ring 3 program and the stencils are the kernel's;
+  - there is no key that opens the desktop menu itself; once it is open
+    every row is reachable from the keyboard.
 
 ## Loop state
 

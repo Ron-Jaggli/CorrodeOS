@@ -452,8 +452,22 @@ pub mod window {
     /// [`RUN_TEXT_MOST`] or this is not the runner's endpoint.
     pub const RUN_TEXT: u64 = 88;
     pub const RUN_TEXT_MOST: usize = 2048;
+    /// The open windows, for the desktop menu's list: as the switcher
+    /// orders them (the one in front first, minimized ones last), taken
+    /// when the menu was opened. Word 0 picks which, word 1 which part.
+    /// Part 0 answers the count, that window's id, and word 2 its flags
+    /// ([`LISTED_FRONT`], [`LISTED_MINIMIZED`]) with its dock tile's colour
+    /// (0xRRGGBB) shifted up 8; part 1 the title as the person sees it
+    /// ("Terminal 2 - /etc"), up to 32 bytes. Past the last, all zero but
+    /// the count.
+    pub const WINDOWS: u64 = 100;
+    pub const LISTED_FRONT: u64 = 1;
+    pub const LISTED_MINIMIZED: u64 = 2;
+    /// Bring window word 0 -- an id [`WINDOWS`] listed -- to the front,
+    /// back from the dock if it was minimized. Answers 1 if it was one.
+    pub const RAISE_WINDOW: u64 = 101;
     /// The calls only the shell endpoint takes.
-    pub const SHELL_ONLY: [u64; 6] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT];
+    pub const SHELL_ONLY: [u64; 8] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT, WINDOWS, RAISE_WINDOW];
 
     /// Most a window may be, either way.
     pub const MAX_WIDTH: u32 = 1920;

@@ -2300,6 +2300,46 @@ fn serve(serves: Serves) {
             );
             continue;
         }
+        // The desktop menu's list of every window, and picking one.
+        if received.message.label == window::WINDOWS || received.message.label == window::RAISE_WINDOW {
+            let answer = if received.message.label == window::WINDOWS {
+                match (context::listed(words[0] as usize), words[1]) {
+                    ((count, Some(listed)), 0) => [
+                        count as u64,
+                        listed.window as u64,
+                        (listed.front as u64 * window::LISTED_FRONT)
+                            | (listed.minimized as u64 * window::LISTED_MINIMIZED)
+                            | (listed.color as u64) << 8,
+                        0,
+                    ],
+                    ((_, Some(listed)), _) => {
+                        let mut text = [0u8; 32];
+                        for (slot, byte) in text.iter_mut().zip(windows::caption(listed.window).bytes()) {
+                            *slot = byte;
+                        }
+                        let word = |at: usize| u64::from_le_bytes(text[at..at + 8].try_into().unwrap_or([0; 8]));
+                        [word(0), word(8), word(16), word(24)]
+                    }
+                    ((count, None), _) => [count as u64, 0, 0, 0],
+                }
+            } else {
+                let window = words[0] as usize;
+                let raised = context::is_listed(window) && windows::raise(window);
+                if raised {
+                    println!("desktop    : the menu brought window {window} forward");
+                }
+                [raised as u64, 0, 0, 0]
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
         // A dock icon's menu, listing its app's windows or picking one.
         if received.message.label == window::LIST || received.message.label == window::RAISE {
             let answer = if received.message.label == window::LIST {

@@ -470,6 +470,54 @@ pub fn raise(title: &str, which: usize) {
     );
 }
 
+/// One open window, as the desktop menu lists them.
+pub struct OpenWindow {
+    pub id: u64,
+    /// Its title as the person sees it: "Terminal 2 - /etc".
+    pub caption: alloc::string::String,
+    /// The one in front.
+    pub front: bool,
+    pub minimized: bool,
+    /// Its dock tile's colour, 0xRRGGBB.
+    pub color: u32,
+}
+
+/// Every open window, in the order Alt+Tab shows them, as they were when
+/// the desktop menu was opened. Up to 16.
+pub fn open_windows() -> alloc::vec::Vec<OpenWindow> {
+    let ask = |which: usize, part: u64| {
+        corrode_rt::call(app::SHELL, Message::new(window::WINDOWS, [which as u64, part, 0, 0]), None)
+            .map(|answer| answer.message.words)
+    };
+    let mut found = alloc::vec::Vec::new();
+    for which in 0..16 {
+        let Ok(head) = ask(which, 0) else { break };
+        if which as u64 >= head[0] {
+            break;
+        }
+        let Ok(text) = ask(which, 1) else { break };
+        found.push(OpenWindow {
+            id: head[1],
+            caption: text
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .take_while(|byte| *byte != 0)
+                .map(|byte| byte as char)
+                .collect(),
+            front: head[2] & window::LISTED_FRONT != 0,
+            minimized: head[2] & window::LISTED_MINIMIZED != 0,
+            color: (head[2] >> 8) as u32 & 0xff_ffff,
+        });
+    }
+    found
+}
+
+/// Bring window `id`, one [`open_windows`] listed, to the front.
+pub fn raise_window(id: u64) -> bool {
+    corrode_rt::call(app::SHELL, Message::new(window::RAISE_WINDOW, [id, 0, 0, 0]), None)
+        .is_ok_and(|answer| answer.message.words[0] == 1)
+}
+
 /// Forget the recent notifications.
 pub fn clear_notifications() {
     let _ = corrode_rt::call(app::SHELL, Message::new(window::HISTORY, [0, 2, 0, 0]), None);

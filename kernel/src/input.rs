@@ -1946,6 +1946,7 @@ impl Desk {
             self.menu_at = self.at;
             self.menu_above = false;
             crate::context::set([crate::context::DESKTOP, 0, 0, 0]);
+            self.publish_window_list();
             println!("input      : right click on the desktop at ({}, {})", self.at.0, self.at.1);
             launch(launcher::MENU);
             return;
@@ -2302,6 +2303,56 @@ impl Desk {
             switcher.step(scene, back, now);
             return;
         }
+        let order = self.switch_order();
+        if order.len() < 2 {
+            // Nothing to choose between: a lone window comes forward.
+            if let Some(&index) = order.first() {
+                self.restore(scene, index, now);
+            }
+            return;
+        }
+        let size = self.dock.as_ref().map_or(48, |dock| dock.size());
+        let entries = order
+            .iter()
+            .map(|&index| {
+                let managed = &self.windows[index];
+                crate::switcher::Entry {
+                    window: managed.window,
+                    icon: self.icon_of(index),
+                    title: managed.title.and_then(|(id, _, _)| match scene.layer(id)?.content {
+                        corrode_render::scene::Content::Mask { src } => Some(src),
+                        _ => None,
+                    }),
+                }
+            })
+            .collect();
+        let picked = if back { order.len() - 1 } else { 1 };
+        self.switcher =
+            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked);
+        if let Some(switcher) = &self.switcher {
+            let ids: Vec<LayerId> = switcher.layers().collect();
+            appear(scene, ids.into_iter(), crate::look::motion(Name::SwitcherIn), Motion::Instant, 0, now);
+        }
+        match &self.switcher {
+            Some(_) => println!("desktop    : switcher up, {} windows", order.len()),
+            // No room in the scene for it: just go to the pick.
+            None => self.restore(scene, order[picked], now),
+        }
+    }
+
+    /// The dock's stencils for window `index`'s program, if the dock knows it.
+    fn icon_of(&self, index: usize) -> Option<(Rect, Option<Rect>, Color)> {
+        let managed = &self.windows[index];
+        self.dock
+            .as_ref()
+            .and_then(|dock| dock.find(&managed.name).and_then(|app| dock.stencils(app)))
+    }
+
+    /// The windows a person switches between, as Alt+Tab shows them and
+    /// the desktop menu lists them: indices into `windows`, the one in
+    /// front first, then most recently in front, then any never in front,
+    /// minimized ones last. One order, so the two can never disagree.
+    fn switch_order(&self) -> Vec<usize> {
         // Most recently in front first, then any never in front.
         let mut order: Vec<usize> = self
             .recent
@@ -2325,42 +2376,30 @@ impl Desk {
         }
         let windows = &self.windows;
         order.sort_by_key(|index| windows[*index].minimized);
-        if order.len() < 2 {
-            // Nothing to choose between: a lone window comes forward.
-            if let Some(&index) = order.first() {
-                self.restore(scene, index, now);
-            }
-            return;
-        }
-        let size = self.dock.as_ref().map_or(48, |dock| dock.size());
-        let entries = order
-            .iter()
-            .map(|&index| {
+        order
+    }
+
+    /// What the desktop menu lists, taken as it opens: the switcher's
+    /// order, each window's id, whether it is in front or minimized, and
+    /// its dock tile's colour.
+    fn publish_window_list(&self) {
+        let list = self
+            .switch_order()
+            .into_iter()
+            .map(|index| {
                 let managed = &self.windows[index];
-                crate::switcher::Entry {
+                let color = self.icon_of(index).map_or(0x8e8e93, |(_, _, c)| {
+                    (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32
+                });
+                crate::context::Listed {
                     window: managed.window,
-                    icon: self.dock.as_ref().and_then(|dock| {
-                        dock.find(&managed.name).and_then(|app| dock.stencils(app))
-                    }),
-                    title: managed.title.and_then(|(id, _, _)| match scene.layer(id)?.content {
-                        corrode_render::scene::Content::Mask { src } => Some(src),
-                        _ => None,
-                    }),
+                    front: self.focus == Some(index),
+                    minimized: managed.minimized,
+                    color,
                 }
             })
             .collect();
-        let picked = if back { order.len() - 1 } else { 1 };
-        self.switcher =
-            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked);
-        if let Some(switcher) = &self.switcher {
-            let ids: Vec<LayerId> = switcher.layers().collect();
-            appear(scene, ids.into_iter(), crate::look::motion(Name::SwitcherIn), Motion::Instant, 0, now);
-        }
-        match &self.switcher {
-            Some(_) => println!("desktop    : switcher up, {} windows", order.len()),
-            // No room in the scene for it: just go to the pick.
-            None => self.restore(scene, order[picked], now),
-        }
+        crate::context::set_windows(list);
     }
 
     /// Notifications: take down the banner once it has gone, and put up

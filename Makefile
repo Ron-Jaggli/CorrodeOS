@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -815,6 +815,41 @@ nodock-test: iso
 	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
 	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
 	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# A terminal from the dock and one from the desktop menu's New Terminal
+# (a second click on the dock's icon only brings the first forward): the
+# second is shown as "Terminal 2". The menu lists both under Windows, in
+# Alt+Tab's order, the front one marked (build/windowlist.png); Up wraps
+# to the last row, the first terminal, and Return raises it. It exits; the
+# next terminal takes the free number ("Terminal") and the other keeps
+# "Terminal 2" (build/windowlist-after.png).
+WINDOWLIST_MENU := echo "mouse_button 2"; sleep 0.2; echo "mouse_button 0"; sleep 1.5
+windowlist-test: iso
+	@rm -f build/windowlist*.ppm build/windowlist*.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   echo "mouse_move 250 -125"; sleep 0.2; echo "mouse_move 250 -125"; sleep 0.5; \
+	   $(WINDOWLIST_MENU); echo "sendkey down"; sleep 0.3; echo "sendkey ret"; sleep 2; \
+	   $(WINDOWLIST_MENU); echo "screendump build/windowlist.ppm"; sleep 1; \
+	   echo "sendkey up"; sleep 0.3; echo "sendkey ret"; sleep 1.5; \
+	   for key in e x i t ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 1.5; \
+	   $(WINDOWLIST_MENU); echo "sendkey down"; sleep 0.3; echo "sendkey ret"; sleep 2; \
+	   $(WINDOWLIST_MENU); echo "screendump build/windowlist-after.ppm"; sleep 1; \
+	   echo "sendkey esc"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "shown as|^menu       : picked|the menu brought|window [0-9]* closed" $(OUT)/serial.log || echo "windowlist-test: nothing"
+	@test "$$(grep -ac 'is shown as "Terminal 2"' $(OUT)/serial.log)" = 1 \
+	    && test "$$(grep -ac 'is shown as "Terminal"' $(OUT)/serial.log)" = 2 \
+	    && echo "windowlist-test: a second terminal is Terminal 2, kept   PASS" \
+	    || echo "windowlist-test: a second terminal is Terminal 2, kept   FAIL"
+	@grep -aqE "^menu       : picked Terminal( - .*)?$$" $(OUT)/serial.log \
+	    && grep -aq "^desktop    : the menu brought window [0-9]* forward" $(OUT)/serial.log \
+	    && grep -aq "^desktop    : window [0-9]* closed" $(OUT)/serial.log \
+	    && echo "windowlist-test: the menu lists windows; Return raises  PASS" \
+	    || echo "windowlist-test: the menu lists windows; Return raises  FAIL"
+	@for s in windowlist windowlist-after; do test -s build/$$s.ppm && pnmtopng build/$$s.ppm > build/$$s.png 2>/dev/null && rm -f build/$$s.ppm && echo "wrote build/$$s.png"; done; true
 
 # A window fading shows no line under its title bar. The frame behind a
 # titled window is the bar and one corner's radius more, reaching under
