@@ -34,6 +34,7 @@ pub mod falcon;
 pub mod fb;
 pub mod firmware;
 pub mod fwsec;
+pub mod msgq;
 pub mod probe;
 pub mod radix3;
 pub mod regs;
@@ -78,6 +79,8 @@ mod c_layout;
 mod falcon_tests;
 #[cfg(test)]
 mod fb_tests;
+#[cfg(test)]
+mod msgq_tests;
 #[cfg(test)]
 mod radix3_tests;
 #[cfg(test)]

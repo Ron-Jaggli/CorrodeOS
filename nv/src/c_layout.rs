@@ -168,12 +168,33 @@ impl Parser<'_> {
                 };
                 (inner, name)
             } else {
-                let kind = if kind == "struct" || kind == "union" {
+                let mut kind = if kind == "struct" || kind == "union" {
                     self.next()?.to_string()
                 } else {
                     kind
                 };
+                while kind == "const" || kind == "volatile" {
+                    kind = self.next()?.to_string();
+                }
+                let pointer = self.peek() == Some("*");
+                while self.peek() == Some("*") {
+                    self.expect("*")?;
+                }
+                let flexible = self.tokens.get(self.at + 1).map(String::as_str) == Some("[")
+                    && self.tokens.get(self.at + 2).map(String::as_str) == Some("]");
                 let base = match scalar(&kind) {
+                    _ if pointer => Layout {
+                        size: 8,
+                        align: 8,
+                        fields: Vec::new(),
+                    },
+                    // A flexible array member takes no room; its type's
+                    // alignment is taken as 1 if it is not known.
+                    None if flexible && !self.known.contains_key(&kind) => Layout {
+                        size: 0,
+                        align: 1,
+                        fields: Vec::new(),
+                    },
                     Some(n) => Layout {
                         size: n,
                         align: n,
@@ -189,12 +210,23 @@ impl Parser<'_> {
                 let mut count = 1usize;
                 while self.peek() == Some("[") {
                     self.expect("[")?;
+                    if self.peek() == Some("]") {
+                        self.expect("]")?;
+                        count = 0;
+                        continue;
+                    }
                     let n = self.next()?.to_string();
                     let n = number(&n)
                         .or_else(|| self.defines.get(&n).copied())
                         .ok_or(format!("array length {n}"))?;
                     self.expect("]")?;
                     count *= n;
+                }
+                let mut align = base.align;
+                if self.peek() == Some("__align__") {
+                    self.expect("__align__")?;
+                    let n = self.next()?.to_string();
+                    align = align.max(number(&n).ok_or(format!("alignment {n}"))?);
                 }
                 let mut fields = vec![Field {
                     name: String::new(),
@@ -205,7 +237,7 @@ impl Parser<'_> {
                 (
                     Layout {
                         size: base.size * count,
-                        align: base.align,
+                        align,
                         fields,
                     },
                     Some(name),
@@ -240,34 +272,93 @@ impl Parser<'_> {
     }
 }
 
-/// Every `typedef struct { ... } Name;` in `text`, laid out, in order.
+/// Every `typedef struct { ... } Name;` and `typedef union { ... } Name;`
+/// in `text`, laid out, and `typedef Known Alias;`. One it cannot lay out
+/// (a function pointer, say) is left out, not an error for the rest.
+/// `NV_DECLARE_ALIGNED(type name, n)` is read as `type name` aligned to `n`.
 pub fn typedefs(text: &str) -> Result<HashMap<String, Layout>, String> {
-    let tokens = tokens(text);
-    let defines = defines(text);
-    let mut known = HashMap::new();
+    typedefs_with(text, HashMap::new())
+}
+
+/// The same, knowing `known` (from another header) already.
+pub fn typedefs_with(
+    text: &str,
+    mut known: HashMap<String, Layout>,
+) -> Result<HashMap<String, Layout>, String> {
+    let text = declare_aligned(text);
+    let tokens = tokens(&text);
+    let defines = defines(&text);
     let mut at = 0;
     while at + 2 < tokens.len() {
-        let is_typedef = tokens[at] == "typedef"
-            && tokens[at + 1] == "struct"
-            && (tokens[at + 2] == "{" || tokens.get(at + 3).map(String::as_str) == Some("{"));
-        if !is_typedef {
+        if tokens[at] != "typedef" {
             at += 1;
             continue;
         }
-        let open = if tokens[at + 2] == "{" { at + 3 } else { at + 4 };
+        let kind = tokens[at + 1].as_str();
+        if kind != "struct" && kind != "union" {
+            // `typedef Known Alias;`
+            if tokens.get(at + 3).map(String::as_str) == Some(";") {
+                if let Some(layout) = known.get(&tokens[at + 1]).cloned() {
+                    known.insert(tokens[at + 2].clone(), layout);
+                }
+            }
+            at += 1;
+            continue;
+        }
+        let open = if tokens[at + 2] == "{" {
+            at + 3
+        } else if tokens.get(at + 3).map(String::as_str) == Some("{") {
+            at + 4
+        } else {
+            at += 1;
+            continue;
+        };
         let mut parser = Parser {
             tokens: &tokens,
             at: open,
             known: &known,
             defines: &defines,
         };
-        let layout = parser.aggregate(false)?;
-        parser.expect("}")?;
-        let name = parser.next()?.to_string();
-        at = parser.at;
-        known.insert(name, layout);
+        let parsed = parser.aggregate(kind == "union").and_then(|layout| {
+            parser.expect("}")?;
+            Ok((layout, parser.next()?.to_string()))
+        });
+        match parsed {
+            Ok((layout, name)) => {
+                at = parser.at;
+                known.insert(name, layout);
+            }
+            Err(_) => at += 1,
+        }
     }
     Ok(known)
+}
+
+/// `NV_DECLARE_ALIGNED(rpc_message_header_v rpc, 8)` -> `rpc_message_header_v
+/// rpc __align__ 8`, which the parser reads as an alignment for the member:
+/// it is what puts `rpc` at offset 48 in `GSP_MSG_QUEUE_ELEMENT`.
+fn declare_aligned(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("NV_DECLARE_ALIGNED(") {
+        out.push_str(&rest[..start]);
+        let inner = &rest[start + "NV_DECLARE_ALIGNED(".len()..];
+        let Some(end) = inner.find(')') else {
+            rest = inner;
+            continue;
+        };
+        match inner[..end].rsplit_once(',') {
+            Some((decl, align)) => {
+                out.push_str(decl);
+                out.push_str(" __align__ ");
+                out.push_str(align.trim());
+            }
+            None => out.push_str(&inner[..end]),
+        }
+        rest = &inner[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[test]
@@ -283,6 +374,7 @@ fn a_struct_with_a_union_lays_out_as_c_does() {
             union { NvU64 wide; struct { NvU8 lo; NvU8 hi[3]; } bytes; };
             Inner inner[COUNT];
             NvU8 last;
+            NV_DECLARE_ALIGNED(NvU32 wide_aligned, 16);
         } Outer;
     ";
     let all = typedefs(header).unwrap();
@@ -294,5 +386,6 @@ fn a_struct_with_a_union_lays_out_as_c_does() {
     assert_eq!(outer.offset("inner"), Some(16));
     assert_eq!(outer.offset("inner.b"), Some(20));
     assert_eq!(outer.offset("last"), Some(32));
-    assert_eq!((outer.size, outer.align), (40, 8));
+    assert_eq!(outer.offset("wide_aligned"), Some(48));
+    assert_eq!((outer.size, outer.align), (64, 16));
 }

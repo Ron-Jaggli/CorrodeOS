@@ -4151,7 +4151,7 @@ against one may write to it.
 8. [x] The whole boot as a dry run -- split:
    - 8a. [x] `nv::boot` end to end on the host, real files, transcript
    - 8b. [x] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
-9. [ ] GSP message queues
+9. [x] GSP message queues
 10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
 11. [ ] What arming would take (design note)
 12. [ ] Write-up (numbered section, README, full suites)
@@ -4363,3 +4363,45 @@ boot medium has no firmware.
 - Ran: `./corrode test` 424 passed, 0 failed, 6 ignored (the write-split
   test still finds no `.write32(` or `BarWrite` in `user/nvidia`);
   `./corrode boot-test` 207 PASS (206 + this one), no FAIL.
+
+Item 9 (2026-12-05): `nv::msgq` -- the shared region as Nova v6.19 lays it
+out (`GspMem`: a self-mapping page-table page, then the CPU and GSP queues,
+each a header page and 63 pages of ring; 129 pages), `init` (page table and
+the CPU queue's `msgqTxHeader`), `checksum` (OpenRM's `_checkSum32`: XOR of
+little-endian 64-bit words, halves XORed), and an `Endpoint` per side with
+its sequence numbers: `send` (element + RPC header + payload, may wrap the
+ring, checksum set so the message sums to zero, write pointer advanced modulo
+63), `receive` (refuses, and leaves in place: a pointer of 63 or more, a
+length outside 80 bytes..16 elements, an `elemCount` that does not match it,
+fewer elements waiting than it needs, a bad checksum, a bad signature, an
+out-of-order sequence number, a buffer too small), `free`, `waiting`.
+Sources: Nova v6.19 `gsp/cmdq.rs`, `gsp/fw.rs` (v6.18 has no queues);
+OpenRM `message_queue_priv.h`, `msgq_priv.h`, `msgq.c`,
+`message_queue_cpu.c`, `g_rpc-message-header.h`, `rpc_headers.h`.
+- **Disagreement:** Nova v6.19's `advance_cpu_write_ptr` wraps with
+  `& MSGQ_NUM_PAGES` (a 0x3f mask) where its reads and OpenRM's
+  `msgqTxSubmitBuffers` wrap modulo 63; after slot 62 the mask stores 63,
+  which OpenRM's `msgqRxGetReadAvailable` reads as nothing waiting. **Followed
+  OpenRM** (modulo 63); the wraparound test checks no pointer ever reaches 63.
+- **Choice:** `receive` also checks the signature and that `elemCount` matches
+  the length (OpenRM checks length, checksum and sequence; Nova only length
+  and checksum); and a refused message is left unconsumed, as OpenRM's retry
+  loop leaves it.
+- `c_layout` learned `typedef union`, type aliases, pointers, `const` and
+  `volatile`, flexible arrays, `NV_DECLARE_ALIGNED(decl, n)` (first left out --
+  the element came to 76 bytes, not OpenRM's 80, which is how it was caught),
+  and skipping typedefs it cannot lay out (function pointers) instead of
+  failing the header.
+- Tests (`msgq_tests.rs`, 8): `GSP_MSG_QUEUE_ELEMENT` (80), `rpc_message_header_v`
+  (32), `msgqTxHeader` (32) and `msgqRxHeader` (4) offsets and sizes against
+  the headers; the region and TX header as Nova sets them; the checksum
+  against OpenRM's word XOR, and a sent message summing to zero; a loopback
+  "GSP" (this code, other side) receiving a command and answering it; 500
+  round trips of 0..16-element messages, wrapping the ring over 20 times,
+  pointers always below 63; a full ring (62 elements, one left empty) and a
+  too-large payload; every byte of a two-element message changed -- each
+  refused and left in place -- and short, out-of-range-pointer, bad-length,
+  bad-count, out-of-order and too-small-buffer cases; 300 rings of random
+  garbage received without a panic.
+- Ran: `./corrode test` 432 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+  No boot path changed.
