@@ -4145,7 +4145,7 @@ against one may write to it.
 2. [x] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
 3. [x] The framebuffer layout (`FbLayout`)
 4. [x] `GspFwWprMeta`
-5. [ ] Radix3 page tables for the GSP image
+5. [x] Radix3 page tables for the GSP image
 6. [ ] Falcon operations over the traits
 7. [ ] Booter: signature by fuse version, SEC2 load plan
 8. [ ] The whole boot as a dry run (host transcript; `nvidia-test` in QEMU)
@@ -4244,3 +4244,21 @@ Layout from OpenRM `gsp_fw_wpr_meta.h`; values as Nova v6.19's
   unchanged; the meta for the real files (signatures 4096 bytes).
 - Ran: `./corrode test` 402 passed, 0 failed, 6 ignored; `./corrode nv-test`
   34 + 2 doc, header check printed "all at the offsets ref-ogkm's header gives".
+
+Item 5 (2026-12-05, done 17:06): `nv::radix3` -- `Shape::for_size` (pages per
+level, bottom up, level 0 must be one page), `build(shape, tables_at,
+data_page, out)` (the three levels contiguous, as OpenRM lays them out; no
+allocation), and `resolve`, which walks the tables as the bootloader would,
+checking every offset. Sources: Nova v6.19 `firmware/gsp.rs` (`map_into_lvl`;
+v6.18 has none) and OpenRM `kgspCreateRadix3_IMPL`.
+- **Disagreement:** Nova writes only level 0's first entry; OpenRM writes one
+  per level-1 page. Same for any image under 1 GiB; this follows OpenRM, the
+  general form.
+- Tests (`radix3_tests.rs`, 5): shapes at every boundary (1 byte, a page,
+  512 pages, 1 GiB, 512 GiB, past it); a 1101-page synthetic image with data
+  pages scattered backwards, every page resolved; buffers of the wrong size;
+  corrupted and cut-short tables resolve to nothing (or, a page off, to the
+  wrong page -- it cannot tell), never a panic; the real image: 0x3c9_9000
+  bytes = 15513 data pages, 31 level-2, 1 level-1, 1 level-0, 132 KiB of table,
+  first and last entries of each level and the first and last byte resolved.
+- Ran: `./corrode test` 407 passed, 0 failed, 6 ignored; `./corrode nv-test`.

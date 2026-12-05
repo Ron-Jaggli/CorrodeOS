@@ -32,6 +32,7 @@ pub mod fb;
 pub mod firmware;
 pub mod fwsec;
 pub mod probe;
+pub mod radix3;
 pub mod regs;
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;
@@ -68,6 +69,8 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 mod c_layout;
 #[cfg(test)]
 mod fb_tests;
+#[cfg(test)]
+mod radix3_tests;
 #[cfg(test)]
 mod sim_tests;
 #[cfg(test)]
