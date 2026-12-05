@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: frames-test tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: clock-load-test frames-test tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -1304,6 +1304,13 @@ shortcut-test: iso
 	    && echo "shortcut-test: switch, minimize, settings, close        PASS" \
 	    || echo "shortcut-test: switch, minimize, settings, close        FAIL"
 	@test -s build/shortcut.ppm && pnmtopng build/shortcut.ppm > build/shortcut.png 2>/dev/null && rm -f build/shortcut.ppm && echo "wrote build/shortcut.png" || true
+
+# The boot's clock-against-PIT self-check under host load: RUNS boots
+# (20) with every CPU the container sees kept busy, and how many pass.
+# A measurement, not one of the suite's tests: it loads the machine.
+RUNS ?= 20
+clock-load-test: iso
+	@QEMU_FLAGS="$(QEMU_FLAGS)" RUNS=$(RUNS) OUT=$(OUT)/clock-load bash scripts/clock-load.sh
 
 # Memory comes back: a terminal from the dock, `exit`, CHURN_ROUNDS times,
 # and the free frames the kernel counts as each window opens (by then the

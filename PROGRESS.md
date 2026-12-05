@@ -4290,6 +4290,43 @@ no claim about perceived smoothness.
   launcher, the grants service, the store) still wait as long as their
   server takes.
 
+## 114. The clock-against-PIT check, made to measure the right thing
+
+- The boot self-check "the monotonic clock agrees with the PIT to 1%"
+  flipped under host load (sections 92, 96). Reproduced first: `./corrode
+  clock-load-test` (new; `scripts/clock-load.sh` boots 20 times with every
+  CPU the container sees kept busy by shell loops, there being no
+  `stress` in the container) passed **16 of 20** on the old code. The one
+  1 s window read from 970,373 us to 1,016,835 us: errors both ways, from
+  a calibration taken in one 50 ms window and a check taken in one second.
+- What it should measure under virtualisation: a vCPU can be descheduled
+  at any moment, and the moment that matters is a window's end, when the
+  PIT has reached its count and nobody is running to see it. That only
+  ever makes a window look longer, never shorter. So:
+  - **calibration** (`time::init`): eleven 10 ms windows, and the fewest
+    TSC cycles any of them counted sets the rate;
+  - **the check**: fifteen 20 ms windows timed by the monotonic clock
+    against PIT channel 2, and the best (shortest) judged against 1%. The
+    log gives best, median and worst; the old one-second window is still
+    logged, for comparison, and judges nothing.
+- **Choice:** the minimum, not the median the prompt suggested. Under
+  load half the windows can be late: boot 15 below had a median of
+  20,877 us, 4% long, which a median check would have failed. The noise
+  is one-sided, so the minimum is the estimate it leaves alone.
+- Still fails on a genuinely wrong rate: a TSC rate miscalibrated 1.5%
+  high (tried, reverted) gives 19,684 us at best, 19,689 at worst: FAIL.
+  A wrong rate is wrong in every window alike, the quiet ones included.
+- Measured, under the same load: **20 of 20** pass. The best window of
+  every boot was 19,959-19,978 us (worst windows up to 22,823 us). The
+  best is about 0.17% short on this machine: the few microseconds of
+  programming the PIT are counted into each 10 ms calibration window.
+  Well inside 1%; noted rather than corrected.
+- Calibration now takes about 110 ms of boot instead of 50 ms, and the
+  check 300 ms more (it still also spends the 1 s the tick counts need).
+- Known gap: on a host loaded so hard that no window in eleven (or
+  fifteen) is quiet, the check can still flip; then every window shows it
+  in the log.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
