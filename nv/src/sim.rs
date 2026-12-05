@@ -15,9 +15,10 @@
 //! (by default the one [`build_vbios`] lays out by hand, the same one the
 //! VBIOS tests walk).
 
-use core::cell::{Ref, RefCell};
+use core::cell::{Cell, Ref, RefCell};
 
 use crate::bar::{in_range, BarRead, BarWrite};
+use crate::falcon::{self, reg, Clock, Engine};
 use crate::regs;
 use crate::vbios;
 
@@ -78,6 +79,76 @@ impl Recorder for Vec<Access> {
 /// Registers the simulator can hold a value for at once.
 pub const REGISTERS: usize = 512;
 
+/// A falcon, modelled just enough to be driven: its reset finishes at
+/// once, a DMA transfer is idle as soon as it is asked for, and a CPU that
+/// is started halts and leaves `exit_mailbox0` and `exit_mailbox1`. Each
+/// way it could fail to do those can be turned on, to test the deadlines.
+/// None of this is how a falcon works inside; it is what a driver sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FalconModel {
+    pub engine: Engine,
+    pub exit_mailbox0: u32,
+    pub exit_mailbox1: u32,
+    /// Starting the CPU never halts it.
+    pub never_halts: bool,
+    /// Memory scrubbing never finishes.
+    pub scrub_stuck: bool,
+    /// DMA never goes idle.
+    pub dma_stuck: bool,
+    /// Switching the core to falcon never becomes valid.
+    pub core_select_stuck: bool,
+    /// DMA transfers asked for, to IMEM and to DMEM.
+    pub imem_transfers: u32,
+    pub dmem_transfers: u32,
+    /// Times the CPU was started.
+    pub starts: u32,
+}
+
+impl FalconModel {
+    pub const fn new(engine: Engine) -> FalconModel {
+        FalconModel {
+            engine,
+            exit_mailbox0: 0,
+            exit_mailbox1: 0,
+            never_halts: false,
+            scrub_stuck: false,
+            dma_stuck: false,
+            core_select_stuck: false,
+            imem_transfers: 0,
+            dmem_transfers: 0,
+            starts: 0,
+        }
+    }
+}
+
+/// What `HWCFG1` reads on the simulated falcons: core revision 6, heavy
+/// security. A value Nova accepts, not one read from a card.
+pub const FALCON_HWCFG1: u32 = 0x36;
+
+/// A clock that moves `step_ns` each time it is read, so a wait that never
+/// ends on a card ends here, after a known number of polls.
+pub struct SimClock {
+    now: Cell<u64>,
+    pub step_ns: u64,
+}
+
+impl SimClock {
+    pub const fn new(step_ns: u64) -> SimClock {
+        SimClock {
+            now: Cell::new(0),
+            step_ns,
+        }
+    }
+}
+
+impl Clock for SimClock {
+    fn now_ns(&self) -> u64 {
+        let now = self.now.get() + self.step_ns;
+        self.now.set(now);
+        now
+    }
+}
+
 /// A simulated card's BAR0.
 pub struct Sim<'a, R: Recorder> {
     registers: [(usize, u32); REGISTERS],
@@ -86,6 +157,8 @@ pub struct Sim<'a, R: Recorder> {
     pub overflowed: bool,
     rom: &'a [u8],
     recorder: RefCell<R>,
+    /// The GSP's falcon and SEC2's, when modelled.
+    pub falcons: [Option<FalconModel>; 2],
 }
 
 impl<'a, R: Recorder> Sim<'a, R> {
@@ -98,6 +171,7 @@ impl<'a, R: Recorder> Sim<'a, R> {
             overflowed: false,
             rom,
             recorder: RefCell::new(recorder),
+            falcons: [None, None],
         }
     }
 
@@ -109,7 +183,81 @@ impl<'a, R: Recorder> Sim<'a, R> {
         sim.set(regs::GFW_BOOT_PRIV_LEVEL_MASK, 1);
         sim.set(regs::GFW_BOOT, 0xff);
         sim.set(regs::USABLE_FB_SIZE_IN_MB, GA104_FB_MIB);
+        for (slot, engine) in [falcon::GSP, falcon::SEC2].into_iter().enumerate() {
+            sim.set(engine.base + reg::HWCFG1, FALCON_HWCFG1);
+            sim.set(
+                engine.base + reg::HWCFG2,
+                reg::HWCFG2_RESET_READY | reg::HWCFG2_RISCV,
+            );
+            sim.falcons[slot] = Some(FalconModel::new(engine));
+        }
         sim
+    }
+
+    /// The model of the falcon at `engine`, to set it up or look at it.
+    pub fn falcon(&mut self, engine: Engine) -> Option<&mut FalconModel> {
+        self.falcons
+            .iter_mut()
+            .flatten()
+            .find(|model| model.engine == engine)
+    }
+
+    /// What a falcon does when one of its registers is written.
+    fn falcon_write(&mut self, offset: usize, value: u32) {
+        let Some(slot) = self.falcons.iter().position(|model| {
+            model.is_some_and(|m| (m.engine.base..m.engine.base + 0x2000).contains(&offset))
+        }) else {
+            return;
+        };
+        let Some(mut model) = self.falcons[slot] else {
+            return;
+        };
+        let base = model.engine.base;
+        match offset - base {
+            reg::ENGINE if value & reg::ENGINE_RESET == 0 => {
+                let hwcfg2 = self.peek(base + reg::HWCFG2);
+                let scrubbing = if model.scrub_stuck {
+                    reg::HWCFG2_MEM_SCRUBBING
+                } else {
+                    0
+                };
+                self.set(
+                    base + reg::HWCFG2,
+                    (hwcfg2 & !reg::HWCFG2_MEM_SCRUBBING) | scrubbing | reg::HWCFG2_RESET_READY,
+                );
+                self.set(base + reg::CPUCTL, 0);
+            }
+            reg::DMATRFCMD => {
+                if value & reg::DMATRFCMD_IMEM != 0 {
+                    model.imem_transfers += 1;
+                } else {
+                    model.dmem_transfers += 1;
+                }
+                let idle = if model.dma_stuck { 0 } else { reg::DMATRFCMD_IDLE };
+                self.set(offset, value | idle);
+            }
+            reg::RISCV_BCR_CTRL => {
+                let valid = if model.core_select_stuck {
+                    0
+                } else {
+                    reg::BCR_CTRL_VALID
+                };
+                self.set(offset, value | valid);
+            }
+            reg::CPUCTL | reg::CPUCTL_ALIAS if value & reg::CPUCTL_STARTCPU != 0 => {
+                model.starts += 1;
+                let cpuctl = self.peek(base + reg::CPUCTL) & reg::CPUCTL_ALIAS_EN;
+                if model.never_halts {
+                    self.set(base + reg::CPUCTL, cpuctl);
+                } else {
+                    self.set(base + reg::CPUCTL, cpuctl | reg::CPUCTL_HALTED);
+                    self.set(base + reg::MAILBOX0, model.exit_mailbox0);
+                    self.set(base + reg::MAILBOX1, model.exit_mailbox1);
+                }
+            }
+            _ => {}
+        }
+        self.falcons[slot] = Some(model);
     }
 
     /// Set a register behind the driver's back: not logged. For setting a
@@ -175,6 +323,7 @@ impl<R: Recorder> BarWrite for Sim<'_, R> {
         let rom = (regs::PROM..regs::PROM + regs::PROM_SCAN_MAX).contains(&offset);
         if in_range(offset, BAR0_LEN) && !rom {
             self.set(offset, value);
+            self.falcon_write(offset, value);
         }
     }
 }

@@ -28,6 +28,7 @@
 
 pub mod bar;
 pub mod chip;
+pub mod falcon;
 pub mod fb;
 pub mod firmware;
 pub mod fwsec;
@@ -67,6 +68,8 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod c_layout;
+#[cfg(test)]
+mod falcon_tests;
 #[cfg(test)]
 mod fb_tests;
 #[cfg(test)]

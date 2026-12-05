@@ -4146,7 +4146,7 @@ against one may write to it.
 3. [x] The framebuffer layout (`FbLayout`)
 4. [x] `GspFwWprMeta`
 5. [x] Radix3 page tables for the GSP image
-6. [ ] Falcon operations over the traits
+6. [x] Falcon operations over the traits
 7. [ ] Booter: signature by fuse version, SEC2 load plan
 8. [ ] The whole boot as a dry run (host transcript; `nvidia-test` in QEMU)
 9. [ ] GSP message queues
@@ -4262,3 +4262,29 @@ v6.18 has none) and OpenRM `kgspCreateRadix3_IMPL`.
   bytes = 15513 data pages, 31 level-2, 1 level-1, 1 level-0, 132 KiB of table,
   first and last entries of each level and the first and last byte resolved.
 - Ran: `./corrode test` 407 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 6 (2026-12-05): `nv::falcon` -- `Falcon::new` (HWCFG1/HWCFG2 checks,
+reads only), `reset` (engine reset pulse, falcon core select, scrubbing,
+`RM` = `BOOT_0`), `dma_load` (FBIF set-up, IMEM then DMEM 256 bytes a
+transfer, the GA10x boot ROM parameters, `BOOTVEC`), `boot` (mailboxes,
+`CPUCTL` or its alias, wait for halt, mailboxes back), `mailboxes`, and
+`signature_fuse_version` (reads only). From Nova **v6.18** `falcon.rs`,
+`falcon/hal/ga102.rs`, `falcon/{gsp,sec2}.rs`, `regs.rs`, with Nova's
+deadlines; every wait asks a `Clock` and ends in `Error::Timeout(what)`.
+The simulator gained `FalconModel` (GSP and SEC2: reset completes, DMA goes
+idle, a started CPU halts and leaves set mailboxes; each can be made to
+hang) and `SimClock` (a fixed step per read).
+- **Choice:** `dma_load` checks both parts of the image before its first
+  write (Nova checks each as it goes), so an image that cannot load changes
+  nothing; and an address past 49 bits or an IMEM/DMEM offset past 24 bits
+  is refused rather than cut to fit the register field.
+- Tests (`falcon_tests.rs`, 7): reset + DMA load + boot of the GSP falcon
+  against a 33-write sequence written out by hand from Nova, register by
+  register; RISC-V core switched and `CPUCTL_ALIAS` used on SEC2; each of the
+  four waits hung in turn, ending at its deadline (20 ms, 10 ms, 2 s, 2 s)
+  after a bounded number of polls; reset-ready never showing is not fatal (as
+  in Nova); unknown HWCFG1 values and missing RISC-V refused with zero writes;
+  seven bad images refused with zero writes; the fuse version (highest bit,
+  per engine and ucode id, refusals) with zero writes.
+- Ran: `./corrode test` 414 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  46 + 2 doc. No boot path changed.
