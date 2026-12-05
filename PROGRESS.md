@@ -4153,7 +4153,7 @@ against one may write to it.
    - 8b. [x] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
 9. [x] GSP message queues
 10. [x] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
-11. [ ] What arming would take (design note)
+11. [x] What arming would take (design note)
 12. [ ] Write-up (numbered section, README, full suites)
 
 Baseline (item 1, 2026-12-05):
@@ -4432,3 +4432,79 @@ keys; `NOVA_REGISTRY` holds Nova's three keys), with function numbers 72 and
   (functions 72 and 73, sequences 0 and 1, one element each).
 - Ran: `./corrode test` 437 passed, 0 failed, 6 ignored; `./corrode nv-test`. No boot path
   changed.
+
+Item 11 (2026-12-05): **what arming would take** -- a design note, no code.
+Nothing below is built; nothing in the tree enables a write to a card.
+
+*What a write stage needs that stage one is not given.* Today the driver
+holds the card's configuration space and BAR0 with READ alone (`abi::nvidia`
+slots 2 and 3), a 256-page buffer for the VBIOS, and the firmware blobs. To
+boot GSP for real it would also need:
+- **BAR0 with WRITE** -- the step that changes everything. In code, a second
+  wrapper beside `Bar0` that implements `BarWrite` over a writable mapping;
+  the tripwire test (`only_the_simulator_can_be_written`) would have to be
+  loosened for it, and that diff is where review should look hardest.
+- **Configuration-space WRITE** for the command register (memory decoding,
+  bus mastering): `SYS_CONFIG_WRITE` exists, with a kernel list of registers
+  a driver may write.
+- **DMA memory**: pages the card reads, with their bus addresses
+  (`SYS_PHYSICAL` exists, on a memory capability with WRITE). Roughly 61 MiB:
+  the GSP-RM image (15513 pages, need not be contiguous -- that is what radix3
+  is for), the radix3 tables (33 pages), and small pieces that must each be
+  contiguous and 256-byte aligned: FWSEC's ucode, Booter's payload (0xec00),
+  the bootloader, the signatures, the `GspFwWprMeta`, the LIBOS arguments,
+  the 129-page queue region, and a sysmem flush page.
+- **An interrupt**, eventually: Nova v6.19 polls the message queue, so the
+  first run would not need one.
+- A clock it already has (`SYS_CLOCK`, for the `Clock` trait).
+
+*How `grant` would hand them out.* Section 101's `grant` asks the person
+through a prompt no program can answer and, on Allow, issues one capability
+into the *asking* task's own slot. Arming fits that shape with two changes,
+both security-relevant and so not decided here:
+- a new grant, say `grant gpu-write`, whose wording names the card
+  (`10de:2489 at 01:00.0`) and says the machine may hang; on Allow the
+  service issues BAR0 READ_WRITE, configuration WRITE, a DMA pool and later
+  the interrupt -- **to the NVIDIA driver's task, not to the terminal** that
+  asked, which 101's service does not do today (it would need a way to name
+  a third task);
+- a refusal with no prompt when the card is the one the boot framebuffer
+  lives on (the firmware's framebuffer inside this card's BAR1): the card
+  that draws the desktop is never offered.
+A second lock belongs in the build: the writable `Bar0` exists only under a
+`user/nvidia` feature (`armed`) that no default image turns on, so an image
+someone did not mean to arm cannot be armed by any prompt.
+
+*What a first real run needs from the user.* A machine whose display is not
+on this card: a second GPU (or the CPU's) driving the screen and the 3060 Ti
+idle, or a headless machine holding it. Corrode on bare metal -- QEMU cannot
+see the card without VFIO, which this work kept off the host entirely. A
+serial console or network log to read the transcript from, since the screen
+may not survive. And readiness to **power-cycle**: WPR2 stays carved out
+until the GPU is reset (Nova refuses to run FWSEC-FRTS while it exists), and
+a hung GSP or falcon may not come back from anything less than power off.
+
+*What could go wrong.*
+- **DMA with no IOMMU.** Corrode programs no IOMMU, so a falcon given a wrong
+  bus address reads or writes whatever host memory is there -- kernel memory
+  included. This is the largest risk and is not one the read/write split
+  covers. Before arming: either the IOMMU, or bus addresses as a type only a
+  pinned DMA pool can make, checked against the pool on every use.
+- **FRTS in the wrong place.** A layout mistake puts WPR2 over memory
+  something else uses, until a GPU reset. The checks after FWSEC (error code,
+  WPR2's bounds against the layout) are written; they catch it after the fact.
+- **Booter refusing** -- benign, it says so in mailbox 0 -- or accepting a
+  meta that is subtly wrong and locking WPR2 around the wrong ranges.
+- **Register writes to the wrong offset** on a live card can hang the bus. The
+  sequences match our reading of Nova and OpenRM; no card has confirmed one.
+- **Reads that never complete** to a powered-down engine can stall PCIe;
+  there is no bus-level timeout here.
+- **Timing.** The simulator answers at once; real FWSEC and Booter take
+  milliseconds. The deadlines are Nova's and have not been measured here.
+- **What is not written yet**, without which a real boot cannot finish: the
+  sysmem flush page (Nova registers it before any falcon reset), the LIBOS
+  arguments (`LibosMemoryRegionInitArgument`) and `GSP_ARGUMENTS_CACHED`, the
+  CPU sequencer GSP-RM asks for (`GSP_RUN_CPU_SEQUENCER`), the wait for
+  `GSP_INIT_DONE`, and the unload path (`booter_unload`).
+- GSP-RM's messages are input from a signed but opaque program; `nv::msgq`
+  already treats them as hostile bytes.
