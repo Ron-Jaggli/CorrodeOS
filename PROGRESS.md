@@ -4175,7 +4175,7 @@ no claim about perceived smoothness.
 - Asked (docs/prompts/qol-1): keep them through the vault's sealed write
   path. That path (`vault::reseal`) needs the passcode: the key is made
   from it with 200,000 rounds of PBKDF2 and wiped as soon as the vault is
-  open (section 79), so after unlocking nothing in the kernel can seal
+  open (section 78), so after unlocking nothing in the kernel can seal
   anything. PROGRESS has not decided how settings should be sealed, so this
   stops here, as the prompt asks. Options:
   1. **Keep the vault's key in kernel memory while it is open** (wiped on
@@ -4183,7 +4183,7 @@ no claim about perceived smoothness.
      the settings into a small sealed record of their own (new nonce per
      write, two slots, header last, as reseal does). Every change is kept
      at once. Costs: the key stays in RAM for the session, which section
-     79 chose not to do.
+     78 chose not to do.
   2. **Seal them only when the passcode is given** (at unlock, and at a
      passcode change): the settings of the last session are sealed at the
      next unlock. Nothing new stays in memory. Costs: changes are lost if
