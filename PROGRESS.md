@@ -4143,7 +4143,7 @@ against one may write to it.
 
 1. [x] Setup and baseline
 2. [x] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
-3. [ ] The framebuffer layout (`FbLayout`)
+3. [x] The framebuffer layout (`FbLayout`)
 4. [ ] `GspFwWprMeta`
 5. [ ] Radix3 page tables for the GSP image
 6. [ ] Falcon operations over the traits
@@ -4200,3 +4200,27 @@ simulator (and a later ring-3 dry run) can carry it.
   offsets instead of panicking as `Mmio` does; the real `Bar0` checks first.
 - Ran: `./corrode test` 390 passed, 0 failed, 6 ignored (`corrode-nv` 22 unit +
   2 doc); `./corrode boot-test` the same `nvidia :` lines, 206 PASS, no FAIL.
+
+Item 3 (2026-12-05): `nv::fb` -- `FbLayout::new(chipset, fb_size, vga,
+bootloader_size, elf_size)`, `wpr2_heap_size`, `read_inputs` (three reads,
+GA102+). Pure arithmetic with checked subtraction: too little memory is
+`TooSmall`, a zero size `Empty`, never a panic or a wrap.
+- References: Nova **v6.18's `FbLayout` has only `fb`, `vga_workspace` and
+  `frts`**; the boot, ELF, WPR2-heap, WPR2 and non-WPR-heap regions follow
+  Nova v6.19 (`fb.rs`, `gsp/fw.rs`), whose `FIRMWARE_VERSION` is still
+  `570.144`. Constants from OpenRM `gsp_fw_heap.h`; order and alignments
+  checked against `kgspCalculateFbLayout_TU102`. Disagreements, written in
+  `fb.rs`: OpenRM also ends WPR2 below an MMU range the VBIOS may lock, and
+  caps the heap differently (Nova clamps below 280 MiB); followed Nova.
+- Tests (`fb_tests.rs`, 7): the 8 GiB GA104 layout worked by hand in a
+  comment (heap 127 MiB, WPR2 0x1_f410_0000..0x1_fff0_0000, 190 MiB); the
+  VGA-workspace register's four cases; heap growth and clamps (LIBOS2 and 3);
+  errors for 0, 512 KiB, 2 MiB, 128 MiB and `u64::MAX`-sized images, and the
+  smallest memory that fits (132 MiB); a sweep of ~800 layouts checked
+  ordered, aligned and non-overlapping; `read_inputs` against the simulator
+  (5 reads, 0 writes); and the real `570.144` files, whose sizes (0x6000,
+  0x3c9_9000) give exactly the hand-worked layout.
+- New `make nv-test` (`./corrode nv-test`): `corrode-nv`'s tests with
+  `--nocapture`, to see what the real-file tests print.
+- Ran: `./corrode test` 397 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  29 + 2 doc passed, the real-file layout printed. No boot path changed.

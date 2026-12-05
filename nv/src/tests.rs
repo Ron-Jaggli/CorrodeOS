@@ -242,7 +242,7 @@ fn a_descriptor_that_is_not_version_3_is_refused() {
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/nvidia/ga104/gsp");
 
-fn real(name: &str) -> Option<Vec<u8>> {
+pub(crate) fn real(name: &str) -> Option<Vec<u8>> {
     let path = format!("{FIRMWARE}/{name}-570.144.bin");
     match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),

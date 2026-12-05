@@ -28,6 +28,7 @@
 
 pub mod bar;
 pub mod chip;
+pub mod fb;
 pub mod firmware;
 pub mod fwsec;
 pub mod probe;
@@ -62,6 +63,8 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
 }
 
+#[cfg(test)]
+mod fb_tests;
 #[cfg(test)]
 mod sim_tests;
 #[cfg(test)]

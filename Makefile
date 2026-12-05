@@ -117,6 +117,11 @@ HOST_TARGET := $(shell rustc -vV | sed -n 's/^host: //p')
 test:
 	cargo test -p corrode-render -p corrode-text -p corrode-gfx -p corrode-pci -p corrode-elf -p corrode-pe -p corrode-virtio -p corrode-nv -p corrode-input -p corrode-heap -p corrode-line -p corrode-shell -p corrode-theme -p corrode-seal -p corrode-vault -p corrode-view -p corrode-crt-tests --target $(HOST_TARGET)
 
+# The NVIDIA crate's tests alone, with what they print: the layouts and
+# transcripts computed from the real firmware files when firmware/ has them.
+nv-test:
+	cargo test -p corrode-nv --target $(HOST_TARGET) -- --nocapture --test-threads=1
+
 # What a title bar of glass costs the software renderer, built optimised.
 glass-bench:
 	cargo test --release -p corrode-render --target $(HOST_TARGET) glass_bench -- --ignored --nocapture
