@@ -4116,6 +4116,56 @@ no claim about perceived smoothness.
 - Known gaps: no selection, so the terminal copies its whole input line,
   not its output; Files, the lock screen and About do not take part.
 
+## 110. A writable /tmp, and mkdir, touch, cp, mv, rm
+
+- `/tmp` is the one place a person can write: kept in memory by the
+  kernel, shared by every terminal and Files, gone at reboot. `help` says
+  so. The rest of the tree is still the boot medium's (or the vault's),
+  read-only.
+- The kernel keeps it as one versioned blob (`kernel/src/tmpfs.rs`), a
+  ustar archive of at most 64 KiB, and never reads it: three calls on the
+  window server's endpoint, words only (`window::TMP_GET` at an offset with
+  the version, `TMP_PUT` to stage a new copy 24 bytes a call, `TMP_COMMIT`
+  to put it in place only if the version is still the one the change was
+  made to). Everything that makes it a tree is in `corrode_shell::tmp`,
+  where the host tests reach it.
+- **Choice:** a blob with compare-and-swap rather than a file server in the
+  kernel. Two programs writing at once cannot lose each other's change:
+  the one that loses re-reads and makes its change again (three tries).
+  The kernel holds 64 KiB of bytes and a number, and parses nothing a
+  program wrote.
+- What any program wrote is not trusted by what reads it:
+  `Fs::with_tmp` lays the blob over the tree but takes only what lies under
+  `/tmp` from it, so an archive with an `/etc/motd` in it changes nothing
+  outside `/tmp` (host-tested). A blob that does not read is an empty
+  `/tmp`.
+- The shell lays `/tmp` over its tree before each pipeline, so `mkdir -p
+  a/b && touch a/b/c; ls a/b` sees its own writes. `mkdir [-p]`, `touch`,
+  `cp FILE DEST` (the source may be anywhere `cat` can read; the
+  destination, or a folder there, in `/tmp`), `mv` (both ends in `/tmp`;
+  folders move with what is in them) and `rm [-r]` (`/tmp` itself stays).
+  Anywhere else: "mkdir: /etc/new: cannot write files: the file system is
+  read-only", the message a `>` gets. The terminal's Tab completes into
+  `/tmp` too.
+- Files lists `/tmp` among the root's folders and as the last place in the
+  sidebar, reads it again when it opens a folder and when it comes back to
+  the front, and shows what a terminal wrote.
+- Host tests (shell/): every command, a refusal for each outside `/tmp`
+  (and no write), the working folder, a pipeline seeing its own writes,
+  each error message, the 64 KiB limit, a lost race retried keeping both
+  writes, a forged `/etc/motd` in the blob ignored, the archive round
+  trip, no `/tmp` at all: 406 host tests PASS.
+- New `./corrode tmp-test`: `mkdir /tmp/notes`, `cp /etc/motd /tmp/notes`,
+  `touch /README` (refused: two writes in the log, not three), then Files
+  from the dock into `/tmp/notes`: "/tmp/notes (1 items)"
+  (`build/tmp.png`). files, files-run, reveal, search, shell, win,
+  complete and clipboard tests still PASS.
+- Known gaps:
+  - `>` still refuses to write a file, even in `/tmp`;
+  - Files shows `/tmp` but cannot change it (no delete, no new folder);
+  - names longer than 98 bytes are refused (one ustar name field);
+  - 24 bytes a call: reading a full 64 KiB `/tmp` is about 2,700 calls.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

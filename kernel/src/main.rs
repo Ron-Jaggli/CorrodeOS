@@ -18,6 +18,7 @@ mod dock;
 mod rtc;
 mod banner;
 mod clipboard;
+mod tmpfs;
 mod context;
 mod notify;
 mod spotlight;
@@ -2360,6 +2361,41 @@ fn serve(serves: Serves) {
             continue;
         }
         // A program naming what its windows show, after their title.
+        // /tmp, from any program with a window.
+        if matches!(received.message.label, window::TMP_GET | window::TMP_PUT | window::TMP_COMMIT) {
+            let answer = match received.message.label {
+                window::TMP_GET => {
+                    let (version, len, part) = tmpfs::get(words[0] as usize);
+                    let word = |at: usize| u64::from_le_bytes(part[at..at + 8].try_into().unwrap_or([0; 8]));
+                    [(version as u64) << 32 | len as u64, word(0), word(8), word(16)]
+                }
+                window::TMP_PUT => {
+                    let offset = (words[0] & 0xffff_ffff) as usize;
+                    let len = ((words[0] >> 32) as usize).min(24);
+                    let mut bytes = [0u8; 24];
+                    for (chunk, word) in bytes.chunks_mut(8).zip(&words[1..]) {
+                        chunk.copy_from_slice(&word.to_le_bytes());
+                    }
+                    [tmpfs::put(received.from, offset, &bytes[..len]) as u64, 0, 0, 0]
+                }
+                _ => {
+                    let (ok, version) = tmpfs::commit(received.from, words[0] as u32, words[1] as usize);
+                    if ok {
+                        println!("tmp        : task {} wrote /tmp, {} bytes, version {version}", received.from, words[1]);
+                    }
+                    [ok as u64, version as u64, 0, 0]
+                }
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
         // The clipboard, from any program with a window.
         if received.message.label == window::CLIP_PUT || received.message.label == window::CLIP_GET {
             let answer = if received.message.label == window::CLIP_PUT {

@@ -83,3 +83,4 @@ windowlist-test     par   kernel/src/windows.rs kernel/src/switcher.rs kernel/sr
 rtc-test            par   kernel/src/rtc.rs theme/src/clock.rs user/panel
 complete-test       par   line/ shell/ user/terminal
 clipboard-test      par   kernel/src/clipboard.rs kernel/src/input.rs user/terminal user/settings user/ui line/
+tmp-test            par   kernel/src/tmpfs.rs shell/ user/terminal user/files user/ui

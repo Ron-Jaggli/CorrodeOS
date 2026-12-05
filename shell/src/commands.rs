@@ -48,6 +48,11 @@ pub const BUILTINS: &[About] = &[
     ("false", "", "fail"),
     ("whoami", "", "who you are, here"),
     ("sudo", "", "there is no root"),
+    ("mkdir", "[-p] DIR", "make a folder, in /tmp"),
+    ("touch", "FILE", "make an empty file, in /tmp"),
+    ("cp", "FILE DEST", "copy a file into /tmp"),
+    ("mv", "PATH DEST", "move or rename, in /tmp"),
+    ("rm", "[-r] PATH", "remove, in /tmp"),
 ];
 
 pub fn run(
@@ -101,6 +106,7 @@ pub fn run(
             }
         }),
         "seq" => seq(rest, ctx.out),
+        "mkdir" | "touch" | "cp" | "mv" | "rm" => write_tmp(&mut ctx, rest, host),
         "find" => find(&mut ctx, rest),
         "tree" => tree(&mut ctx, rest),
         "stat" => stat(&mut ctx, rest),
@@ -262,7 +268,103 @@ fn help(host: &dyn Host, out: &mut Output) -> i32 {
         out.line(&format!("  {name} {args}  -  {what}"));
     }
     out.line("Keys: arrows, Home/End, Tab to complete, Ctrl+A/E/U/K/W/C/L");
+    out.line("Files are read-only, but for /tmp: kept in memory, shared with Files, gone at reboot.");
     0
+}
+
+/// `mkdir`, `touch`, `cp`, `mv` and `rm`: changes to `/tmp`, refused
+/// anywhere else with the message every write gets. Read, changed and put
+/// back in one go; if another program changed `/tmp` meanwhile, again.
+fn write_tmp(ctx: &mut Ctx, args: &[String], host: &mut dyn Host) -> i32 {
+    let name = ctx.name;
+    let flags: String = args
+        .iter()
+        .take_while(|arg| arg.starts_with('-') && arg.len() > 1)
+        .flat_map(|arg| arg.chars().skip(1))
+        .collect();
+    let paths: Vec<String> = args
+        .iter()
+        .skip_while(|arg| arg.starts_with('-') && arg.len() > 1)
+        .map(|arg| fs::resolve(&ctx.cwd, arg))
+        .collect();
+    let allowed = match name {
+        "mkdir" => "p",
+        "rm" => "rRf",
+        _ => "",
+    };
+    if let Some(flag) = flags.chars().find(|flag| !allowed.contains(*flag)) {
+        ctx.out.error(&format!("{name}: no option -{flag}"));
+        return 2;
+    }
+    let two = matches!(name, "cp" | "mv");
+    if paths.is_empty() || (two && paths.len() != 2) {
+        let how = BUILTINS.iter().find(|(command, _, _)| *command == name).map_or("", |about| about.1);
+        return usage(ctx.out, &format!("{name} {how}"));
+    }
+    // What is written: every path, but cp's source, which may be anywhere.
+    let written = if name == "cp" { &paths[1..] } else { &paths[..] };
+    if let Some(outside) = written.iter().find(|path| !crate::tmp::inside(path)) {
+        ctx.out.error(&format!("{name}: {outside}: {}", crate::tmp::READ_ONLY));
+        return 1;
+    }
+    // cp reads its source from the tree every command reads, /tmp and all.
+    let source: Option<Vec<u8>> = if name == "cp" {
+        match ctx.fs.get(&paths[0]) {
+            Some(node) if node.is_dir() => {
+                ctx.out.error(&format!("cp: {}: is a folder", paths[0]));
+                return 1;
+            }
+            Some(node) => Some(node.data.to_vec()),
+            None => {
+                ctx.out.error(&format!("cp: {}: no such file", paths[0]));
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let change = |tree: &mut crate::tmp::Tree| -> Result<(), String> {
+        match name {
+            "mkdir" => paths.iter().try_for_each(|path| tree.mkdir(path, flags.contains('p'))),
+            "touch" => paths.iter().try_for_each(|path| tree.touch(path)),
+            "rm" => paths.iter().try_for_each(|path| tree.remove(path, flags.contains('r') || flags.contains('R'))),
+            "mv" => tree.rename(&paths[0], &paths[1]),
+            _ => {
+                let target = if tree.is_dir(&paths[1]) {
+                    format!("{}/{}", paths[1], fs::name_of(&paths[0]))
+                } else {
+                    paths[1].clone()
+                };
+                tree.write(&target, source.as_deref().unwrap_or(&[]))
+            }
+        }
+    };
+    for _ in 0..3 {
+        let Some((version, bytes)) = host.tmp_load() else {
+            ctx.out.error(&format!("{name}: there is no /tmp here"));
+            return 1;
+        };
+        let mut tree = crate::tmp::Tree::from_tar(&bytes);
+        if let Err(why) = change(&mut tree) {
+            ctx.out.error(&format!("{name}: {why}"));
+            return 1;
+        }
+        let bytes = tree.to_tar();
+        if bytes.len() > crate::tmp::MOST {
+            ctx.out.error(&format!("{name}: no room: /tmp holds {} KiB at most", crate::tmp::MOST / 1024));
+            return 1;
+        }
+        match host.tmp_store(version, &bytes) {
+            Ok(_) => return 0,
+            Err(true) => continue,
+            Err(false) => {
+                ctx.out.error(&format!("{name}: /tmp would not take it"));
+                return 1;
+            }
+        }
+    }
+    ctx.out.error(&format!("{name}: /tmp kept changing; try again"));
+    1
 }
 
 fn echo(args: &[String], out: &mut Output) -> i32 {

@@ -521,6 +521,67 @@ pub fn clipboard_get() -> alloc::string::String {
     alloc::string::String::from_utf8_lossy(&text).into_owned()
 }
 
+/// `/tmp` as the kernel keeps it: its version and its archive. `None` if
+/// it could not be read.
+pub fn tmp_load() -> Option<(u32, alloc::vec::Vec<u8>)> {
+    let mut bytes = alloc::vec::Vec::new();
+    let mut version = None;
+    loop {
+        let answer = corrode_rt::call(app::WINDOWS, Message::new(window::TMP_GET, [bytes.len() as u64, 0, 0, 0]), None).ok()?;
+        let words = answer.message.words;
+        let (now, len) = ((words[0] >> 32) as u32, (words[0] & 0xffff_ffff) as usize);
+        // Changed under the read: start again from the top.
+        if version.is_some_and(|version| version != now) || len > window::TMP_MOST {
+            bytes.clear();
+            version = None;
+            continue;
+        }
+        version = Some(now);
+        let want = (len - bytes.len().min(len)).min(24);
+        let part: alloc::vec::Vec<u8> = words[1..].iter().flat_map(|word| word.to_le_bytes()).collect();
+        bytes.extend_from_slice(&part[..want]);
+        if bytes.len() >= len {
+            return Some((now, bytes));
+        }
+    }
+}
+
+/// Make `bytes` the new `/tmp` if it is still at `version`: the new
+/// version, `Err(true)` if it changed meanwhile, `Err(false)` if refused.
+pub fn tmp_store(version: u32, bytes: &[u8]) -> core::result::Result<u32, bool> {
+    if bytes.len() > window::TMP_MOST {
+        return Err(false);
+    }
+    let mut offset = 0;
+    loop {
+        let part = &bytes[offset..(offset + 24).min(bytes.len())];
+        let mut padded = [0u8; 24];
+        padded[..part.len()].copy_from_slice(part);
+        let word = |at: usize| u64::from_le_bytes(padded[at..at + 8].try_into().unwrap_or([0; 8]));
+        let words = [offset as u64 | (part.len() as u64) << 32, word(0), word(8), word(16)];
+        let taken = corrode_rt::call(app::WINDOWS, Message::new(window::TMP_PUT, words), None)
+            .is_ok_and(|answer| answer.message.words[0] == 1);
+        if !taken {
+            return Err(false);
+        }
+        offset += part.len();
+        if offset >= bytes.len() {
+            break;
+        }
+    }
+    let answer = corrode_rt::call(
+        app::WINDOWS,
+        Message::new(window::TMP_COMMIT, [version as u64, bytes.len() as u64, 0, 0]),
+        None,
+    )
+    .map_err(|_| false)?;
+    match answer.message.words {
+        [1, now, ..] => Ok(now as u32),
+        [_, now, ..] if now as u32 != version => Err(true),
+        _ => Err(false),
+    }
+}
+
 /// One open window, as the desktop menu lists them.
 pub struct OpenWindow {
     pub id: u64,

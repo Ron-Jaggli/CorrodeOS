@@ -126,6 +126,27 @@ impl<'a> Fs<'a> {
         Ok(fs)
     }
 
+    /// This tree with `/tmp` laid over it: the folder, and what `tmp` (the
+    /// kernel's blob, see [`crate::tmp`]) has under it. Only under it:
+    /// whatever else the blob holds is ignored, so it can never stand in
+    /// for a file elsewhere. A blob that does not read is an empty `/tmp`.
+    pub fn with_tmp<'b>(&self, tmp: &'b [u8]) -> Fs<'b>
+    where
+        'a: 'b,
+    {
+        let mut fs: Fs<'b> = Fs {
+            nodes: self.nodes.iter().filter(|node| !is_inside(&node.path, "/tmp")).cloned().collect(),
+        };
+        fs.add_dir("/tmp");
+        if let Ok(over) = Fs::from_tar(tmp) {
+            for node in over.nodes.into_iter().filter(|node| node.path != "/tmp" && is_inside(&node.path, "/tmp")) {
+                fs.add(node);
+            }
+        }
+        fs.nodes.sort_by(|a, b| a.path.cmp(&b.path));
+        fs
+    }
+
     fn add(&mut self, node: Node<'a>) {
         if let Some(parent) = parent_of(&node.path) {
             self.add_dir(parent);

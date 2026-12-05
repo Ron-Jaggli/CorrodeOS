@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -815,6 +815,33 @@ nodock-test: iso
 	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
 	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
 	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# /tmp: written in a terminal, seen in Files. "mkdir /tmp/notes", "cp
+# /etc/motd /tmp/notes", then "touch /README" (refused: read-only, so no
+# third write). Files from the dock: down to tmp (after docs, etc, home,
+# programs), Return, Return into notes: "/tmp/notes (1 items)".
+# build/tmp.png is Files showing it beside the terminal.
+TMP_TYPE := m k d i r spc slash t m p slash n o t e s ret \
+            c p spc slash e t c slash m o t d spc slash t m p slash n o t e s ret \
+            t o u c h spc slash shift-r shift-e shift-a shift-d shift-m shift-e ret
+tmp-test: iso
+	@rm -f build/tmp.ppm build/tmp.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(TMP_TYPE); do echo "sendkey $$key"; sleep 0.12; done; sleep 1; \
+	   echo "mouse_move -56 0"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in down down down down down ret down ret; do echo "sendkey $$key"; sleep 0.6; done; sleep 1; \
+	   echo "screendump build/tmp.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^tmp |^files      : /tmp|^terminal   : [$$] (mkdir|cp|touch)" $(OUT)/serial.log || echo "tmp-test: nothing"
+	@test "$$(grep -ac '^tmp        : task [0-9]* wrote /tmp' $(OUT)/serial.log)" = 2 \
+	    && grep -aq "^files      : /tmp/notes (1 items)" $(OUT)/serial.log \
+	    && echo "tmp-test: written in the terminal, seen in Files      PASS" \
+	    || echo "tmp-test: written in the terminal, seen in Files      FAIL"
+	@test -s build/tmp.ppm && pnmtopng build/tmp.ppm > build/tmp.png 2>/dev/null && rm -f build/tmp.ppm && echo "wrote build/tmp.png" || true
 
 # The clipboard. In a terminal: "echo ab", Alt+C copies the line, Ctrl+C
 # drops it, Alt+V twice types it back twice, Return runs "echo abecho ab".

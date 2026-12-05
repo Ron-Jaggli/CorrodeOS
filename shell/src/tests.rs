@@ -458,3 +458,155 @@ fn completing_a_path_follows_the_working_folder() {
     assert_eq!(shell.complete_path("b", &fs), ["b.txt"]);
     assert_eq!(shell.complete_path("../e", &fs), ["../etc/"]);
 }
+
+/// A host with a /tmp, as the kernel keeps it: a versioned blob.
+struct TmpHost {
+    version: u32,
+    blob: Vec<u8>,
+    /// A change made by another program before the next store.
+    meddle: bool,
+}
+
+impl TmpHost {
+    fn new() -> Self {
+        TmpHost { version: 0, blob: Vec::new(), meddle: false }
+    }
+}
+
+impl Host for TmpHost {
+    fn commands(&self) -> &[About] {
+        &[]
+    }
+    fn run(&mut self, _: &[String], _: &str, _: &mut Output) -> Option<i32> {
+        None
+    }
+    fn tmp_load(&mut self) -> Option<(u32, Vec<u8>)> {
+        Some((self.version, self.blob.clone()))
+    }
+    fn tmp_store(&mut self, version: u32, bytes: &[u8]) -> Result<u32, bool> {
+        if self.meddle {
+            self.meddle = false;
+            let mut other = tmp::Tree::from_tar(&self.blob);
+            other.touch("/tmp/theirs").unwrap();
+            self.blob = other.to_tar();
+            self.version += 1;
+        }
+        if version != self.version {
+            return Err(true);
+        }
+        self.blob = bytes.to_vec();
+        self.version += 1;
+        Ok(self.version)
+    }
+}
+
+/// Run each line in one shell over the sample files and one /tmp; what
+/// the last one printed.
+fn run_tmp(host: &mut TmpHost, lines: &[&str]) -> Vec<String> {
+    let bytes = sample();
+    let fs = Fs::from_tar(&bytes).unwrap();
+    let mut shell = Shell::new();
+    let mut printed = Vec::new();
+    for line in lines {
+        printed = shell
+            .run(line, &fs, host)
+            .into_iter()
+            .map(|line| if line.error { format!("!{}", line.text) } else { line.text })
+            .collect();
+    }
+    printed
+}
+
+#[test]
+fn tmp_takes_mkdir_touch_cp_mv_and_rm() {
+    let mut host = TmpHost::new();
+    let out = run_tmp(
+        &mut host,
+        &[
+            "mkdir /tmp/notes",
+            "touch /tmp/notes/empty",
+            "cp /etc/motd /tmp/notes",
+            "mv /tmp/notes/motd /tmp/notes/welcome",
+            "ls /tmp/notes",
+        ],
+    );
+    assert_eq!(out, ["empty", "welcome"]);
+    assert_eq!(run_tmp(&mut host, &["cat /tmp/notes/welcome"]), ["Welcome to Corrode.", "Read the docs."]);
+    assert_eq!(run_tmp(&mut host, &["rm /tmp/notes/empty", "ls /tmp/notes"]), ["welcome"]);
+    assert_eq!(run_tmp(&mut host, &["rm -r /tmp/notes", "ls /tmp"]), Vec::<String>::new());
+}
+
+#[test]
+fn tmp_writes_anywhere_else_are_refused_as_read_only() {
+    let mut host = TmpHost::new();
+    for line in ["mkdir /etc/new", "touch /README", "cp /etc/motd /home", "rm /etc/motd", "mv /tmp/a /etc/a"] {
+        let out = run_tmp(&mut host, &[line]);
+        assert_eq!(out.len(), 1, "{line}");
+        assert!(out[0].ends_with("cannot write files: the file system is read-only"), "{line}: {out:?}");
+    }
+    // and nothing was written
+    assert_eq!(host.version, 0);
+}
+
+#[test]
+fn tmp_follows_the_working_folder_and_a_pipeline_sees_the_last_write() {
+    let mut host = TmpHost::new();
+    let out = run_tmp(&mut host, &["cd /tmp", "mkdir -p a/b && touch a/b/c; ls a/b"]);
+    assert_eq!(out, ["c"]);
+}
+
+#[test]
+fn tmp_says_what_is_wrong() {
+    let mut host = TmpHost::new();
+    assert_eq!(run_tmp(&mut host, &["mkdir /tmp/x/y"]), ["!mkdir: /tmp/x: no such folder"]);
+    assert_eq!(run_tmp(&mut host, &["rm /tmp/nope"]), ["!rm: /tmp/nope: no such file"]);
+    assert_eq!(run_tmp(&mut host, &["mkdir /tmp/d", "rm /tmp/d"]), ["!rm: /tmp/d: is a folder (rm -r)"]);
+    assert_eq!(run_tmp(&mut host, &["rm -r /tmp"]), ["!rm: /tmp: stays; empty it with rm -r /tmp/*"]);
+    assert_eq!(run_tmp(&mut host, &["cp /etc /tmp"]), ["!cp: /etc: is a folder"]);
+    assert_eq!(run_tmp(&mut host, &["cp"]), ["!usage: cp FILE DEST"]);
+    assert_eq!(run_tmp(&mut host, &["rm -x /tmp/a"]), ["!rm: no option -x"]);
+}
+
+#[test]
+fn tmp_has_no_room_past_its_limit() {
+    let mut host = TmpHost::new();
+    let mut tree = tmp::Tree::default();
+    tree.write("/tmp/big", &vec![b'x'; tmp::MOST - 3 * 512]).unwrap();
+    host.blob = tree.to_tar();
+    let out = run_tmp(&mut host, &["cp /etc/motd /tmp/more"]);
+    assert_eq!(out, ["!cp: no room: /tmp holds 64 KiB at most"]);
+}
+
+#[test]
+fn tmp_a_write_that_lost_a_race_reads_again_and_keeps_both() {
+    let mut host = TmpHost::new();
+    host.meddle = true;
+    assert_eq!(run_tmp(&mut host, &["touch /tmp/mine", "ls /tmp"]), ["mine", "theirs"]);
+}
+
+#[test]
+fn tmp_a_blob_cannot_stand_in_for_files_elsewhere() {
+    // A program put an archive with /etc/motd in it: only /tmp is read.
+    let mut host = TmpHost::new();
+    host.blob = tar(&[("./etc/motd", "forged\n"), ("./tmp/ok", "fine\n")]);
+    assert_eq!(run_tmp(&mut host, &["cat /etc/motd"]), ["Welcome to Corrode.", "Read the docs."]);
+    assert_eq!(run_tmp(&mut host, &["cat /tmp/ok"]), ["fine"]);
+}
+
+#[test]
+fn tmp_the_tree_round_trips_through_the_archive() {
+    let mut tree = tmp::Tree::default();
+    tree.mkdir("/tmp/a/b", true).unwrap();
+    tree.write("/tmp/a/b/file", b"data").unwrap();
+    tree.touch("/tmp/empty").unwrap();
+    assert_eq!(tmp::Tree::from_tar(&tree.to_tar()), tree);
+    assert_eq!(tree.rename("/tmp/a", "/tmp/a/b"), Err("/tmp/a/b/a: inside /tmp/a".into()));
+    tree.rename("/tmp/a", "/tmp/z").unwrap();
+    assert!(tree.exists("/tmp/z/b/file") && !tree.exists("/tmp/a"));
+    assert_eq!(tree.touch(&format!("/tmp/{}", "n".repeat(100))), Err(format!("/tmp/{}: name too long", "n".repeat(100))));
+}
+
+#[test]
+fn without_a_tmp_the_commands_say_so() {
+    assert_eq!(run("mkdir /tmp/x"), ["!mkdir: there is no /tmp here"]);
+}

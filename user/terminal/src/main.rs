@@ -218,7 +218,11 @@ impl Terminal {
                     let names = self.shell.names(&System::new(&[], "/"));
                     self.editor.complete(&names).into_iter().map(String::from).collect()
                 } else {
-                    let candidates = self.shell.complete_path(word, &self.fs);
+                    let tmp = corrode_ui::tmp_load();
+                    let candidates = match &tmp {
+                        Some((_, bytes)) => self.shell.complete_path(word, &self.fs.with_tmp(bytes)),
+                        None => self.shell.complete_path(word, &self.fs),
+                    };
                     self.editor.complete_word(&candidates)
                 };
                 if !choices.is_empty() {
@@ -295,6 +299,15 @@ impl<'a> System<'a> {
 impl Host for System<'_> {
     fn commands(&self) -> &[About] {
         &COMMANDS
+    }
+
+    // /tmp is the kernel's, shared with Files and every other terminal.
+    fn tmp_load(&mut self) -> Option<(u32, Vec<u8>)> {
+        corrode_ui::tmp_load()
+    }
+
+    fn tmp_store(&mut self, version: u32, bytes: &[u8]) -> Result<u32, bool> {
+        corrode_ui::tmp_store(version, bytes)
     }
 
     fn run(&mut self, args: &[String], _input: &str, out: &mut Output) -> Option<i32> {

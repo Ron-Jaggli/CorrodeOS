@@ -484,6 +484,22 @@ pub mod window {
     pub const CLIP_GET: u64 = 105;
     /// Most the clipboard holds, in bytes.
     pub const CLIP_MOST: usize = 1024;
+    /// A call: `/tmp`, the blob the kernel keeps (a ustar archive, see
+    /// `corrode_shell::tmp`). Word 0 a byte offset. The answer's word 0 is
+    /// the version in its high 32 bits and the length in its low ones;
+    /// words 1-3 up to 24 bytes from the offset.
+    pub const TMP_GET: u64 = 106;
+    /// A call: stage part of a new copy of `/tmp`, as [`CLIP_PUT`] puts:
+    /// word 0 the offset (low 32 bits; 0 starts a copy) and the part's
+    /// length above them, words 1-3 the bytes. Word 0 of the answer is 1 if
+    /// taken.
+    pub const TMP_PUT: u64 = 107;
+    /// A call: put the caller's staged copy, word 1 bytes long, in place if
+    /// `/tmp` is still at version word 0. The answer's word 0 is 1 if it
+    /// was, word 1 the version now.
+    pub const TMP_COMMIT: u64 = 108;
+    /// Most `/tmp` may be, in bytes (`corrode_shell::tmp::MOST` too).
+    pub const TMP_MOST: usize = 64 * 1024;
     /// The calls only the shell endpoint takes.
     pub const SHELL_ONLY: [u64; 8] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT, WINDOWS, RAISE_WINDOW];
 

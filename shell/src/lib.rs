@@ -22,6 +22,7 @@ mod commands;
 pub mod fs;
 pub mod parse;
 pub mod pattern;
+pub mod tmp;
 pub mod windows;
 
 #[cfg(test)]
@@ -74,6 +75,18 @@ pub trait Host {
     /// Run `args[0]`, if it is one of the host's, and say how it went: zero
     /// for success, as for a process's exit status. `None` if it is not one.
     fn run(&mut self, args: &[String], input: &str, out: &mut Output) -> Option<i32>;
+
+    /// `/tmp`, if this host has one: the kernel's blob and its version.
+    fn tmp_load(&mut self) -> Option<(u32, Vec<u8>)> {
+        None
+    }
+
+    /// Replace `/tmp` with `bytes` if it is still at `version`. The new
+    /// version; or `Err(true)` if it changed meanwhile (read it again and
+    /// retry), `Err(false)` if it was refused.
+    fn tmp_store(&mut self, _version: u32, _bytes: &[u8]) -> Result<u32, bool> {
+        Err(false)
+    }
 }
 
 /// A host with no commands of its own.
@@ -226,7 +239,14 @@ impl Shell {
                 When::Failed => self.status != 0,
             };
             if go {
-                self.status = self.pipeline(&pipeline.stages, fs, host, &mut transcript);
+                // /tmp as it is now, laid over the tree, for each pipeline:
+                // what the last one wrote there, the next one reads.
+                let tmp = host.tmp_load();
+                let status = match &tmp {
+                    Some((_, bytes)) => self.pipeline(&pipeline.stages, &fs.with_tmp(bytes), host, &mut transcript),
+                    None => self.pipeline(&pipeline.stages, fs, host, &mut transcript),
+                };
+                self.status = status;
             }
         }
         transcript

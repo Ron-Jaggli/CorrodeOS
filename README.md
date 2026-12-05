@@ -215,6 +215,7 @@ Shortcuts use Alt where macOS uses Cmd:
 | **Alt+Down** | Put a snapped or zoomed window back |
 | **Alt+D** | Show the desktop: every window away, and again to bring them back |
 | **Tab** (terminal) | Complete a command's name, or a path: a folder with `/`, a file with a space |
+| **/tmp** (terminal, Files) | The one writable folder: `mkdir`, `touch`, `cp`, `mv`, `rm` work there and nowhere else. In memory, up to 64 KiB, gone at reboot |
 
 **The desktop menu** (right-click the desktop) ends with every open window,
 in Alt+Tab's order: click one, or Up/Down and Return, to bring it forward.
