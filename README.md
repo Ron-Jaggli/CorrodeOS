@@ -69,6 +69,8 @@ Then:
 ./corrode rekey-test  # change the passcode in Settings; the next boot takes only the new one
 ./corrode check       # cargo check
 ./corrode test        # render, text, gfx, pci, elf, virtio, nv, input, heap, line and shell unit tests, on the build host
+./corrode test-quick  # only the boot tests for what changed (scripts/tests.tbl); SINCE=ref for a range
+./corrode test-all -j 4 # every test, four boot tests at a time; PASS/FAIL per test, a failure's serial tail
 ./corrode specimen    # draw a sheet of the typeface to build/specimen.png
 ./corrode shell       # drop into the build container
 ```

@@ -5,3 +5,5 @@
 .bash_history
 /firmware
 ref-ogkm/
+/scripts/__pycache__/
+/.delta/worktrees/

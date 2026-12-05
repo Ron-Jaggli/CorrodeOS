@@ -1,0 +1,80 @@
+# The one table behind `./corrode test-quick` and `./corrode test-all`.
+# Read by scripts/test-run.sh, inside the build container.
+#
+#   name      mode   paths whose change should run it (prefix match, space separated)
+#
+# mode:
+#   host  cargo tests on the host triple (`make test`); no boot
+#   par   a boot test that only reads the shared build/corrode.iso and writes
+#         under $(OUT): safe to run beside others (each gets its own OUT)
+#   ser   a boot test that builds its own image, rebuilds the kernel with a
+#         feature, or measures time: run alone, after the parallel ones
+#
+# A row may repeat a path another row has; a path runs the union. A path that
+# matches no row falls back to the full list (see test-run.sh for the paths
+# that always do, and the few that never run anything).
+#
+# The core of the desktop (windows.rs, surface.rs, main.rs, the runtime) maps
+# to a small smoke set rather than to all of it; widen a row here if a change
+# somewhere slipped through.
+
+# --- host unit tests -------------------------------------------------------
+unit                host  render/ text/ gfx/ pci/ elf/ pe/ virtio/ netstack/ nv/ input/ heap/ line/ shell/ theme/ seal/ vault/ view/ verdigris/pe/ verdigris/crt
+
+# --- boot, no window --------------------------------------------------------
+boot-test           par   kernel/src/main.rs kernel/src/arch kernel/src/mm kernel/src/memory.rs kernel/src/frames.rs kernel/src/smp.rs kernel/src/acpi.rs kernel/src/irq.rs kernel/src/time.rs kernel/src/rtc.rs kernel/src/limine.rs kernel/src/modules.rs kernel/src/serial.rs kernel/src/screen_log.rs kernel/src/efi_log.rs kernel/src/task kernel/src/context.rs kernel/src/sync.rs kernel/src/syscall.rs kernel/src/cap kernel/src/grants.rs kernel/src/ports.rs kernel/src/pci.rs kernel/src/device.rs kernel/src/blob.rs kernel/src/remote.rs kernel/src/report.rs boot/ user/edu user/fault user/blob-reader user/nvidia user/virtio-net
+pe-test             par   kernel/src/verdigris.rs verdigris/ user/rt/src/win.rs
+win-test            par   kernel/src/verdigris.rs verdigris/ user/rt/src/win.rs user/terminal root/
+usb-test            par   kernel/src/usb.rs user/xhci
+
+# --- the desktop, one feature each ----------------------------------------
+input-test          par   kernel/src/input.rs input/ user/ps2 kernel/src/main.rs kernel/src/windows.rs user/rt user/ui
+terminal-test       par   user/terminal user/rt user/ui line/ shell/ kernel/src/windows.rs kernel/src/surface.rs kernel/src/main.rs root/
+shell-test          par   user/terminal shell/ kernel/src/grants.rs kernel/src/syscall.rs
+scrollback-test     par   user/terminal user/ui
+history-test        par   kernel/src/notify.rs kernel/src/banner.rs user/control user/terminal
+title-test          par   user/terminal kernel/src/windows.rs
+close-test          par   kernel/src/windows.rs kernel/src/surface.rs kernel/src/main.rs user/panel user/terminal
+churn-test          par   kernel/src/windows.rs kernel/src/surface.rs kernel/src/dock.rs kernel/src/frames.rs user/virtio-gpu
+surfaces-test       par   kernel/src/windows.rs kernel/src/surface.rs user/virtio-gpu user/menu
+dock-test           par   kernel/src/dock.rs user/panel kernel/src/main.rs
+dock-menu-test      par   kernel/src/dock.rs user/menu
+dock-windows-test   par   kernel/src/dock.rs user/menu user/terminal
+magnify-test        par   kernel/src/dock.rs render/
+magnify-setting-test par  kernel/src/dock.rs user/settings theme/ render/
+minimize-test       par   kernel/src/windows.rs kernel/src/dock.rs render/
+zoom-test           par   kernel/src/windows.rs render/
+grow-test           par   kernel/src/notify.rs kernel/src/banner.rs user/control render/
+notify-test         par   kernel/src/notify.rs kernel/src/banner.rs user/terminal
+snap-test           par   kernel/src/windows.rs kernel/src/input.rs render/
+tile-test           par   kernel/src/windows.rs kernel/src/input.rs
+resize-test         par   kernel/src/windows.rs kernel/src/input.rs
+cursor-test         par   kernel/src/input.rs kernel/src/windows.rs render/
+double-click-test   par   kernel/src/input.rs kernel/src/windows.rs
+show-desktop-test   par   kernel/src/windows.rs kernel/src/input.rs user/panel
+shortcut-test       par   kernel/src/input.rs kernel/src/switcher.rs user/about user/settings
+switcher-test       par   kernel/src/switcher.rs kernel/src/input.rs kernel/src/windows.rs
+keys-test           par   user/control kernel/src/input.rs
+control-test        par   user/control user/panel theme/
+menu-test           par   user/menu kernel/src/input.rs
+search-test         par   kernel/src/spotlight.rs user/files
+reveal-test         par   kernel/src/spotlight.rs user/files user/fileview
+files-test          par   user/files user/fileview root/
+files-run-test      par   user/files user/fileview kernel/src/verdigris.rs verdigris/ root/
+settings-test       par   user/settings theme/ kernel/src/look.rs render/ kernel/src/store.rs
+lock-test           par   user/lock kernel/src/input.rs theme/passcode.rs kernel/src/seal.rs
+seal-test           par   kernel/src/seal.rs kernel/src/secure_core kernel/src/secure_core.rs seal/ user/lock
+store-test          par   kernel/src/store.rs user/virtio-blk user/settings
+
+# --- they build their own image, or time, or change the kernel's features ---
+fade-test           ser   kernel/src/look.rs render/ theme/ kernel/src/windows.rs scripts/rim.sh
+perf-test           ser   render/ kernel/src/look.rs kernel/src/windows.rs kernel/src/surface.rs kernel/src/input.rs
+passcode-test       ser   user/lock theme/passcode.rs kernel/src/seal.rs user/settings
+vault-test          ser   kernel/src/vault.rs vault/ seal/ kernel/src/secure_core kernel/src/secure_core.rs user/virtio-blk user/lock
+rekey-test          ser   kernel/src/vault.rs vault/ seal/ user/settings user/lock
+verify-test         ser   boot/ scripts/seal-iso.sh kernel/src/limine.rs kernel/src/modules.rs
+prompt-test         ser   kernel/src/prompt.rs scripts/prompt-test.sh user/terminal
+fault-test          ser   kernel/src/arch kernel/src/mm kernel/src/irq.rs
+wx-test             ser   kernel/src/arch kernel/src/mm kernel/src/memory.rs
+stack-test          ser   kernel/src/arch kernel/src/mm kernel/src/task kernel/src/context.rs
+user-test           ser   kernel/src/arch kernel/src/mm kernel/src/syscall.rs kernel/src/grants.rs

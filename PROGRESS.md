@@ -3897,6 +3897,77 @@ list were not rerun (untouched by this branch); some captured frames look
 torn (probably screendump vs present, unproven); no real hardware, only QEMU;
 no claim about perceived smoothness.
 
+## 103. A faster test loop: `test-quick`, `test-all -j N`, failures that show their cause
+
+- `scripts/tests.tbl` is the one table of the boot tests: each test's mode and
+  the paths whose change should run it. `scripts/test-run.sh` reads it, inside
+  the container, for both new targets.
+- `./corrode test-quick` maps what changed (the working tree against HEAD, or
+  the last commit if the tree is clean; `SINCE=ref` for a range) to the tests
+  that exercise it, and says, path by path, which it chose and why. A change
+  under `abi/`, `kernel/src/ipc*`, `Cargo.toml`/`Cargo.lock`, the Makefile,
+  `./corrode` or the runner itself, or a path no row names, falls back to the
+  full list and says so. Documentation (`*.md` under docs/, README, PROGRESS)
+  runs nothing. The changed list is asked of git by `./corrode` on the host:
+  in a git worktree, `.git` points outside the one directory the container
+  sees.
+- `./corrode test-all -j N` runs every test, N boot tests at a time
+  (`TESTS="a-test b-test"` for a subset). One line per test, `PASS`, `FAIL`
+  or `RAN`, a total, and a non-zero exit on any failure. `RAN` is a test
+  with no check of its own (terminal-test, perf-test): it booted and
+  finished, and is never counted as a pass.
+- Parallel safety: a test marked `par` only reads build/corrode.iso, built
+  once up front, and runs as `make -o iso NAME OUT=build/par/NAME`. The
+  Makefile's new `OUT` (default `build`, so a single test's logs are where
+  they always were) is where it writes the files every test shared a name
+  for: serial.log and the `*-lines.log` files. Screenshots already had one
+  name per test. No test uses QMP or VNC ports (the monitor is on stdio), so
+  there was nothing to give each one. Tests that build their own image
+  (fade, passcode, vault, rekey, verify), time things (perf) or rebuild the
+  kernel with a feature (prompt, fault, wx, stack, user) are `ser`: they run
+  alone afterwards, and the plain image is rebuilt after the feature ones.
+  Each guest keeps the README's CPUS=4 and 512M.
+- On a failure the runner prints the last 30 lines of that test's serial log
+  and its screenshot paths (the ones it says it wrote, or else the ones named
+  after it that appeared while it ran; not every new PNG, which under `-j`
+  would name another test's). Nothing extra on a pass.
+- `scripts/corrode-mcp.py`: `targets` has a `quick` group (test-quick,
+  test-all); `JOBS`, `SINCE` and `TESTS` are allowed env knobs; a passing
+  `test-quick` is cached on the files it chose (their paths, sizes and
+  mtimes, and HEAD), not on the whole tree.
+- `.gitignore`: `scripts/__pycache__/` and `.delta/worktrees/`; neither had a
+  tracked file (`git ls-files` first).
+- Checked, on this machine (QEMU with KVM, 16 host cores, shared with other
+  agents' builds during the serial run):
+  - serial (`JOBS=1`, the full list): 53 tests, 49 PASS, 2 FAIL, 2 RAN; about
+    24 min (the tests' own times add up to 1441 s);
+  - `./corrode test-all -j 3`: 53 tests, 49 PASS, 2 FAIL, 2 RAN in 739 s
+    (12 min 20 s wall). Every test's verdict matches the serial run's.
+    Most boot tests are paced by the monitor's fixed sleeps, so each takes
+    the same time either way, and three at once cuts the wall time roughly
+    in half (the `ser` group, about 7 min, still runs alone).
+  - A deliberately broken check (title-test expecting `/nowhere`, reverted
+    after): FAIL, the last 30 serial lines, `screenshot: build/title.png`,
+    exit status non-zero, beside a dock-test that passed and printed nothing
+    else.
+- The two failures are not the runner's: `vault-test` ("a wrong passcode is
+  refused first") and `rekey-test` fail the same way serially and in
+  parallel, and on HEAD's Makefile. The runner's evidence shows why:
+  `build/vault-locked.png` is black, so the lock screen is not up yet when
+  the test types its wrong passcode `SHOT_DELAY + 1` s after boot; the
+  passcode goes nowhere and the vault opens on the right one. A test that
+  waits on the log's `lock : locked` would fix it.
+- **Choice:** JOBS defaults to 1. More is faster, but it is the person's
+  machine to load.
+- **Choice:** the core of the desktop (windows.rs, surface.rs, main.rs, the
+  runtime) maps to a smoke set (boot, input, terminal, close, dock and the
+  window tests), not to everything. Widen a row when a change slips through.
+- Known gaps:
+  - the table is hand-kept: a new boot test is not run by `test-quick` or
+    `test-all` until a row names it;
+  - `GPU=virtio` is a knob for the whole run, not a per-test column;
+  - the mapping is by path prefix, not by what a change calls.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
