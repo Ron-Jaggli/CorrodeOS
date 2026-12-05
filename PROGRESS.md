@@ -4087,6 +4087,35 @@ no claim about perceived smoothness.
   "cat /etc/motd" (`build/complete.png`). Without the change the line is
   "cat /etmo". terminal-test still runs as before.
 
+## 109. A clipboard: Alt+C and Alt+V
+
+- One piece of text, held by the kernel (`kernel/src/clipboard.rs`), up to
+  1 KiB (`window::CLIP_MOST`), gone at shutdown. Two calls on the window
+  server's endpoint, which every program with a window has, added as
+  `window::HISTORY` was: `CLIP_PUT` (24 bytes a call at a byte offset; 0
+  starts new text, and only the task that started it may continue it) and
+  `CLIP_GET` (24 bytes from an offset, and the length). Words only: no new
+  syscall, no pointer.
+- Alt+C and Alt+V are shortcuts like Alt+Q: the desk tells the window in
+  front (`window::COPY`, `window::PASTE`, `Event::Copy`, `Event::Paste`)
+  and the program decides. The terminal copies its input line and pastes
+  into it at the cursor (`Editor::paste`: printable ASCII, a line break or
+  tab as a space, up to the line's 120). Settings' passcode fields take a
+  paste as typing (letters, digits and symbols, no `#`, up to 32) and
+  refuse a copy: "copy refused: a passcode field is not copied". The log
+  says how many bytes were put and taken and by which task, never what.
+- README: Alt+C / Alt+V beside Alt+Q and Alt+Tab.
+- Host tests: `Editor::paste` (what it drops, where it stops). New
+  `./corrode clipboard-test`: "echo ab", Alt+C, Ctrl+C, Alt+V twice,
+  Return runs "echo abecho ab"; then Settings' passcode row: "1234",
+  Alt+C refused, Alt+V pastes 6 characters (`build/clipboard.png`, ten
+  dots), and the clipboard was filled once, by the terminal.
+- **Choice:** any program with a window may read the clipboard, as on the
+  other desktops: putting text there is the person's act (Alt+C to the
+  window in front), and a passcode field never does.
+- Known gaps: no selection, so the terminal copies its whole input line,
+  not its output; Files, the lock screen and About do not take part.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

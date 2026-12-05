@@ -208,11 +208,18 @@ Shortcuts use Alt where macOS uses Cmd:
 | **Alt+Space** | Search apps and files: type, Up/Down, Return opens an app or shows a file in Files, Escape closes |
 | **Alt+Q**, **Alt+W**, **Alt+F4** | Close the window in front |
 | **Alt+M** / **Alt+Z** | Minimize / zoom the window in front |
-| **Alt+,** | Settings |
+| **Alt+,** | Settings (started even with the dock off) |
+| **Alt+C** / **Alt+V** | Copy / paste: the terminal copies its input line and pastes into it; a passcode field takes a paste but never copies. One piece of text, up to 1 KiB, gone at shutdown |
 | **Alt+L** | Lock the screen |
 | **Alt+Left** / **Alt+Right** / **Alt+Up** | Snap the window in front to the left or right half, or fill the screen |
 | **Alt+Down** | Put a snapped or zoomed window back |
 | **Alt+D** | Show the desktop: every window away, and again to bring them back |
+| **Tab** (terminal) | Complete a command's name, or a path: a folder with `/`, a file with a space |
+
+**The desktop menu** (right-click the desktop) ends with every open window,
+in Alt+Tab's order: click one, or Up/Down and Return, to bring it forward.
+A second window with the same title is shown as "Terminal 2", and keeps
+that number until it closes.
 
 **Windows.** Drag a title bar to move a window, and its edges or corners
 to resize it. Drag it to the left or right edge of the screen to snap it to

@@ -82,3 +82,4 @@ nodock-test         par   kernel/src/input.rs kernel/src/dock.rs theme/
 windowlist-test     par   kernel/src/windows.rs kernel/src/switcher.rs kernel/src/context.rs user/menu user/ui kernel/src/input.rs
 rtc-test            par   kernel/src/rtc.rs theme/src/clock.rs user/panel
 complete-test       par   line/ shell/ user/terminal
+clipboard-test      par   kernel/src/clipboard.rs kernel/src/input.rs user/terminal user/settings user/ui line/

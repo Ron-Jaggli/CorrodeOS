@@ -221,6 +221,25 @@ impl Editor {
         }
     }
 
+    /// Insert pasted text at the cursor: printable ASCII only, a line
+    /// break or tab as a space, anything else dropped, up to [`MAX`]. How
+    /// many characters went in.
+    pub fn paste(&mut self, text: &str) -> usize {
+        let mut count = 0;
+        for c in text.chars() {
+            let c = match c {
+                '\n' | '\r' | '\t' => ' ',
+                ' '..='~' => c,
+                _ => continue,
+            };
+            if self.insert(c) == Outcome::Ignored {
+                break;
+            }
+            count += 1;
+        }
+        count
+    }
+
     fn go(&mut self, to: usize) -> Outcome {
         self.cursor = to.min(self.line.len());
         Outcome::Edited

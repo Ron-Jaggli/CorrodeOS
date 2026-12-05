@@ -17,6 +17,7 @@ mod device;
 mod dock;
 mod rtc;
 mod banner;
+mod clipboard;
 mod context;
 mod notify;
 mod spotlight;
@@ -2359,6 +2360,39 @@ fn serve(serves: Serves) {
             continue;
         }
         // A program naming what its windows show, after their title.
+        // The clipboard, from any program with a window.
+        if received.message.label == window::CLIP_PUT || received.message.label == window::CLIP_GET {
+            let answer = if received.message.label == window::CLIP_PUT {
+                let offset = (words[0] & 0xffff_ffff) as usize;
+                let len = ((words[0] >> 32) as usize).min(24);
+                let mut bytes = [0u8; 24];
+                for (chunk, word) in bytes.chunks_mut(8).zip(&words[1..]) {
+                    chunk.copy_from_slice(&word.to_le_bytes());
+                }
+                let (taken, total) = clipboard::put(received.from, offset, &bytes[..len]);
+                if taken && len < 24 {
+                    // The last part: say how much, never what.
+                    println!("clipboard  : holds {total} bytes from task {}", received.from);
+                }
+                [taken as u64, total as u64, 0, 0]
+            } else {
+                let (total, part) = clipboard::get(words[0] as usize);
+                if words[0] == 0 {
+                    println!("clipboard  : task {} took {total} bytes", received.from);
+                }
+                let word = |at: usize| u64::from_le_bytes(part[at..at + 8].try_into().unwrap_or([0; 8]));
+                [total as u64, word(0), word(8), word(16)]
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
         if received.message.label == window::SUBTITLE {
             let count = windows::set_subtitle(received.from, [words[0], words[1], words[2]]);
             let _ = ipc::reply(

@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -815,6 +815,37 @@ nodock-test: iso
 	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
 	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
 	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# The clipboard. In a terminal: "echo ab", Alt+C copies the line, Ctrl+C
+# drops it, Alt+V twice types it back twice, Return runs "echo abecho ab".
+# Then Settings, its Change passcode row: "1234" typed, Alt+C refused (a
+# passcode field never copies out), Alt+V pastes "echoab" into it
+# (build/clipboard.png): the clipboard still holds only the terminal's.
+CLIPBOARD_TYPE := e c h o spc a b alt-c ctrl-c alt-v alt-v ret
+clipboard-test: iso
+	@rm -f build/clipboard.ppm build/clipboard.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(CLIPBOARD_TYPE); do echo "sendkey $$key"; sleep 0.3; done; sleep 1; \
+	   echo "mouse_move 56 0"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 2.5; \
+	   echo "mouse_move -144 -69"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 0.5; \
+	   for key in 1 2 3 4 alt-c alt-v; do echo "sendkey $$key"; sleep 0.3; done; sleep 1; \
+	   echo "screendump build/clipboard.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^clipboard|^terminal   : (\\$$|copied|pasted)|^settings   : (copy|pasted)" $(OUT)/serial.log || echo "clipboard-test: nothing"
+	@grep -aqE "^terminal   : [$$] echo abecho ab[[:space:]]*$$" $(OUT)/serial.log \
+	    && echo "clipboard-test: Alt+C, Alt+V in the terminal           PASS" \
+	    || echo "clipboard-test: Alt+C, Alt+V in the terminal           FAIL"
+	@grep -aq "^settings   : copy refused" $(OUT)/serial.log \
+	    && grep -aq "^settings   : pasted 6 characters into the passcode field" $(OUT)/serial.log \
+	    && test "$$(grep -ac '^clipboard  : holds' $(OUT)/serial.log)" = 1 \
+	    && echo "clipboard-test: a passcode field pastes, never copies   PASS" \
+	    || echo "clipboard-test: a passcode field pastes, never copies   FAIL"
+	@test -s build/clipboard.ppm && pnmtopng build/clipboard.ppm > build/clipboard.png 2>/dev/null && rm -f build/clipboard.ppm && echo "wrote build/clipboard.png" || true
 
 # Tab completes paths as well as command names: "cat /et", Tab (a folder:
 # "/etc/", no space), "mo", Tab (a file: "/etc/motd "), Return. The line

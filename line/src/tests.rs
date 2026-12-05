@@ -251,3 +251,18 @@ fn several_paths_complete_what_they_share() {
     assert!(editor.complete_word(&["/etc/motd"]).is_empty());
     assert_eq!(editor.line(), "cat x");
 }
+
+#[test]
+fn a_paste_types_printable_text_at_the_cursor() {
+    let mut editor = typed("echo ");
+    assert_eq!(editor.paste("hi\tthere\n\u{7}é!"), 10);
+    assert_eq!(editor.line(), "echo hi there !");
+}
+
+#[test]
+fn a_paste_stops_at_the_line_s_end() {
+    let mut editor = typed("");
+    let long = "x".repeat(MAX + 10);
+    assert_eq!(editor.paste(&long), MAX);
+    assert_eq!(editor.line().len(), MAX);
+}

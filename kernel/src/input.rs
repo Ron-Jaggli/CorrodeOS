@@ -666,6 +666,10 @@ enum Shortcut {
     /// Alt+D: every window out of the way, and again to bring them back,
     /// as Plasma's Peek at Desktop and macOS's Show Desktop do.
     ShowDesktop,
+    /// Alt+C and Alt+V, as Cmd+C and Cmd+V: told to the window in front,
+    /// which decides what to copy or where to paste.
+    Copy,
+    Paste,
 }
 
 impl Shortcut {
@@ -682,6 +686,8 @@ impl Shortcut {
             0xc8 => Shortcut::Snap(Snap::Fill),
             0xd0 => Shortcut::Unsnap,
             0x20 => Shortcut::ShowDesktop,
+            0x2e => Shortcut::Copy,
+            0x2f => Shortcut::Paste,
             _ => return None,
         })
     }
@@ -2731,6 +2737,12 @@ impl Desk {
                 }
             }
             Shortcut::Lock => launch(launcher::LOCK),
+            Shortcut::Copy | Shortcut::Paste => {
+                if let Some(index) = front {
+                    let label = if matches!(shortcut, Shortcut::Copy) { window::COPY } else { window::PASTE };
+                    crate::windows::push(self.windows[index].window, label, [0; 4]);
+                }
+            }
             Shortcut::Snap(snap) => {
                 if let Some(index) = front.filter(|index| !self.windows[*index].popover) {
                     let rect = self.snap_rect(scene.screen(), snap);

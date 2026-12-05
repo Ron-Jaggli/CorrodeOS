@@ -93,6 +93,10 @@ pub enum Event {
     Notified,
     /// To a popover: the pointer is at x, y on it; -1, -1 when it leaves.
     Hover { x: i32, y: i32 },
+    /// Alt+C: copy what this program would copy, with [`clipboard_put`].
+    Copy,
+    /// Alt+V: insert [`clipboard_get`] where the person is typing.
+    Paste,
     /// The deadline came before anything else did.
     Timeout,
 }
@@ -295,6 +299,8 @@ impl Window {
                 y: words[2] as i64 as i32,
             },
             window::NOTIFIED => Event::Notified,
+            window::COPY => Event::Copy,
+            window::PASTE => Event::Paste,
             window::REVEAL => {
                 let mut path = [0u8; 32];
                 for (chunk, word) in path.chunks_mut(8).zip(words) {
@@ -468,6 +474,51 @@ pub fn raise(title: &str, which: usize) {
         Message::new(window::RAISE, [u64::from_le_bytes(word), which as u64, 0, 0]),
         None,
     );
+}
+
+/// Put `text` on the clipboard, up to [`window::CLIP_MOST`] bytes of it.
+/// Whether all of it was taken.
+pub fn clipboard_put(text: &str) -> bool {
+    let bytes = &text.as_bytes()[..text.len().min(window::CLIP_MOST)];
+    // At least one part, so empty text clears the clipboard; a last part
+    // shorter than 24 bytes says the text is complete.
+    let mut offset = 0;
+    loop {
+        let part = &bytes[offset..(offset + 24).min(bytes.len())];
+        let mut padded = [0u8; 24];
+        padded[..part.len()].copy_from_slice(part);
+        let word = |at: usize| u64::from_le_bytes(padded[at..at + 8].try_into().unwrap_or([0; 8]));
+        let words = [offset as u64 | (part.len() as u64) << 32, word(0), word(8), word(16)];
+        let taken = corrode_rt::call(app::WINDOWS, Message::new(window::CLIP_PUT, words), None)
+            .is_ok_and(|answer| answer.message.words[0] == 1);
+        if !taken {
+            return false;
+        }
+        offset += part.len();
+        if part.len() < 24 {
+            return offset == bytes.len();
+        }
+    }
+}
+
+/// What the clipboard holds.
+pub fn clipboard_get() -> alloc::string::String {
+    let mut text = alloc::vec::Vec::new();
+    loop {
+        let Ok(answer) = corrode_rt::call(app::WINDOWS, Message::new(window::CLIP_GET, [text.len() as u64, 0, 0, 0]), None)
+        else {
+            break;
+        };
+        let words = answer.message.words;
+        let total = (words[0] as usize).min(window::CLIP_MOST);
+        let part: alloc::vec::Vec<u8> = words[1..].iter().flat_map(|word| word.to_le_bytes()).collect();
+        let want = (total - text.len().min(total)).min(24);
+        text.extend_from_slice(&part[..want]);
+        if want == 0 || text.len() >= total {
+            break;
+        }
+    }
+    alloc::string::String::from_utf8_lossy(&text).into_owned()
 }
 
 /// One open window, as the desktop menu lists them.

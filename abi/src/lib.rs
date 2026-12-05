@@ -466,6 +466,24 @@ pub mod window {
     /// Bring window word 0 -- an id [`WINDOWS`] listed -- to the front,
     /// back from the dock if it was minimized. Answers 1 if it was one.
     pub const RAISE_WINDOW: u64 = 101;
+    /// To the window with the keyboard: Alt+C was pressed. Copy what this
+    /// program would copy (put it with [`CLIP_PUT`]), or nothing: a
+    /// passcode field copies nothing.
+    pub const COPY: u64 = 102;
+    /// To the window with the keyboard: Alt+V. Take the clipboard with
+    /// [`CLIP_GET`] and insert it where the person is typing.
+    pub const PASTE: u64 = 103;
+    /// A call: put text on the clipboard. Word 0 is the byte offset in its
+    /// low 32 bits (0 starts new text, and only then may another program
+    /// put; else it must follow on from this program's last part) and the
+    /// part's length, at most 24, above them; words 1-3 the bytes. The
+    /// answer's word 0 is 1 if taken, word 1 the length now.
+    pub const CLIP_PUT: u64 = 104;
+    /// A call: word 0 a byte offset. The answer's word 0 is the text's
+    /// length, words 1-3 up to 24 bytes from the offset, zero-padded.
+    pub const CLIP_GET: u64 = 105;
+    /// Most the clipboard holds, in bytes.
+    pub const CLIP_MOST: usize = 1024;
     /// The calls only the shell endpoint takes.
     pub const SHELL_ONLY: [u64; 8] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT, WINDOWS, RAISE_WINDOW];
 

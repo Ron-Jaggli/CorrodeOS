@@ -856,6 +856,19 @@ fn main() {
                 modifiers,
             } => terminal.key(Key(key), text, modifiers),
             Event::Focus(focused) => terminal.focused = focused,
+            // Alt+C copies the line being typed; Alt+V types the clipboard
+            // into it.
+            Event::Copy => {
+                let line = String::from(terminal.editor.line());
+                let taken = corrode_ui::clipboard_put(&line);
+                println!("copied {} bytes{}", line.len(), if taken { "" } else { " (not taken)" });
+                continue;
+            }
+            Event::Paste => {
+                let text = corrode_ui::clipboard_get();
+                let count = terminal.editor.paste(&text);
+                println!("pasted {count} characters");
+            }
             // Toward the person scrolls down, toward the newest.
             Event::Scroll { notches, .. } => terminal.scroll(-notches as i64 * 3),
             Event::Close => close(),
