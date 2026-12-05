@@ -211,8 +211,16 @@ impl Terminal {
             }
             Outcome::ClearScreen => self.lines.clear(),
             Outcome::Complete => {
-                let names = self.shell.names(&System::new(&[], "/"));
-                let choices = self.editor.complete(&names);
+                // A command's name first; anything after it, or anything
+                // with a slash, is a path in this terminal's files.
+                let (word, first) = self.editor.word();
+                let choices = if first && !word.contains('/') {
+                    let names = self.shell.names(&System::new(&[], "/"));
+                    self.editor.complete(&names).into_iter().map(String::from).collect()
+                } else {
+                    let candidates = self.shell.complete_path(word, &self.fs);
+                    self.editor.complete_word(&candidates)
+                };
                 if !choices.is_empty() {
                     self.say(&choices.join("  "), QUIET);
                 }

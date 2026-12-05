@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -815,6 +815,25 @@ nodock-test: iso
 	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
 	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
 	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# Tab completes paths as well as command names: "cat /et", Tab (a folder:
+# "/etc/", no space), "mo", Tab (a file: "/etc/motd "), Return. The line
+# that ran is in the log, and build/complete.png shows the terminal.
+COMPLETE_KEYS := c a t spc slash e t tab m o tab ret
+complete-test: iso
+	@rm -f build/complete.ppm build/complete.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(COMPLETE_KEYS); do echo "sendkey $$key"; sleep 0.15; done; sleep 1; \
+	   echo "screendump build/complete.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -a "^terminal   : \\$$" $(OUT)/serial.log || echo "complete-test: the terminal ran nothing"
+	@grep -aqE "^terminal   : [$$] cat /etc/motd[[:space:]]*$$" $(OUT)/serial.log \
+	    && echo "complete-test: Tab completed a folder, then a file      PASS" \
+	    || echo "complete-test: Tab completed a folder, then a file      FAIL"
+	@test -s build/complete.ppm && pnmtopng build/complete.ppm > build/complete.png 2>/dev/null && rm -f build/complete.ppm && echo "wrote build/complete.png" || true
 
 # The wall clock comes from the CMOS RTC: QEMU's set to a fixed date,
 # Pi Day 2027 at 21:26:53 UTC, a Sunday. The kernel reads it once at boot

@@ -4067,6 +4067,26 @@ no claim about perceived smoothness.
 - Known gap (unchanged): no NTP, so the wall clock drifts with the
   monotonic clock over long uptimes.
 
+## 108. Terminal: Tab completes paths
+
+- Tab already completed command names (`corrode_line::Editor::complete`),
+  and `history` and `clear` were already builtins (`clear` also Ctrl+L).
+  What was missing was paths: Tab after a command, or on any word with a
+  `/`, now completes from the terminal's own tree. `Shell::complete_path`
+  lists the entries of the folder the word names (absolute, relative,
+  `../`) whose names start with what follows its last `/`; a folder
+  completes with `/` and no space, to go on into, a file with a space.
+  Several choices fill in what they share and are shown, as for commands.
+- Completion lists names from the same `Fs` that `ls` and `cat` read and
+  opens nothing, so it cannot show a file the shell could not `cat`.
+- `&` is still refused on purpose; untouched.
+- Host tests: `Editor::word` and `complete_word` (folder, file, several,
+  none) in line/, `complete_path` (absolute, relative, a file is not a
+  folder, the working folder, `../`) in shell/: 395 host tests PASS.
+- New `./corrode complete-test`: "cat /et", Tab, "mo", Tab, Return runs
+  "cat /etc/motd" (`build/complete.png`). Without the change the line is
+  "cat /etmo". terminal-test still runs as before.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

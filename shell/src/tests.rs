@@ -433,3 +433,28 @@ fn a_host_adds_commands_that_pipe() {
         "shout: terminal command"
     );
 }
+
+#[test]
+fn completing_a_path_lists_names_from_the_tree() {
+    let bytes = sample();
+    let fs = Fs::from_tar(&bytes).unwrap();
+    let shell = Shell::new();
+    assert_eq!(shell.complete_path("/e", &fs), ["/etc/"]);
+    assert_eq!(shell.complete_path("/etc/", &fs), ["/etc/motd"]);
+    assert_eq!(shell.complete_path("docs/", &fs), ["docs/.hidden", "docs/a.txt", "docs/b.txt"]);
+    assert_eq!(shell.complete_path("docs/a", &fs), ["docs/a.txt"]);
+    assert_eq!(shell.complete_path("n", &fs), ["numbers"]);
+    assert!(shell.complete_path("/nowhere/", &fs).is_empty());
+    // a file is not a folder to complete inside
+    assert!(shell.complete_path("numbers/", &fs).is_empty());
+}
+
+#[test]
+fn completing_a_path_follows_the_working_folder() {
+    let bytes = sample();
+    let fs = Fs::from_tar(&bytes).unwrap();
+    let mut shell = Shell::new();
+    assert!(shell.set_cwd(&fs, "/docs"));
+    assert_eq!(shell.complete_path("b", &fs), ["b.txt"]);
+    assert_eq!(shell.complete_path("../e", &fs), ["../etc/"]);
+}

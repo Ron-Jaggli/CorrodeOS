@@ -169,6 +169,42 @@ impl Shell {
         names
     }
 
+    /// What a path being typed (`word`, relative to the working folder or
+    /// absolute) could be completed to: each entry of the folder it names
+    /// whose name starts with what follows its last `/`, written as the word
+    /// would be ("/etc/motd", "etc/", "../"-relative ones too), a folder
+    /// with `/` after it. Only names are listed, from the same tree `ls`
+    /// and `cat` read: nothing is opened, so completion shows nothing the
+    /// shell could not show itself.
+    pub fn complete_path(&self, word: &str, fs: &Fs) -> Vec<String> {
+        let (folder, prefix) = match word.rfind('/') {
+            Some(slash) => (&word[..=slash], &word[slash + 1..]),
+            None => ("", word),
+        };
+        let dir = if folder.is_empty() {
+            String::from(self.cwd())
+        } else {
+            fs::resolve(self.cwd(), folder)
+        };
+        if !fs.get(&dir).is_some_and(|node| node.is_dir()) {
+            return Vec::new();
+        }
+        let mut found: Vec<String> = fs
+            .children(&dir)
+            .filter(|node| node.name().starts_with(prefix))
+            .map(|node| {
+                let mut word = String::from(folder);
+                word.push_str(node.name());
+                if node.is_dir() {
+                    word.push('/');
+                }
+                word
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
     /// Run a command line and say what it printed.
     pub fn run(&mut self, line: &str, fs: &Fs, host: &mut dyn Host) -> Vec<Line> {
         let mut transcript = Vec::new();
