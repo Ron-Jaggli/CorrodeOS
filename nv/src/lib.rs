@@ -27,6 +27,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bar;
+pub mod booter;
 pub mod chip;
 pub mod falcon;
 pub mod fb;
@@ -66,6 +67,8 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
 }
 
+#[cfg(test)]
+mod booter_tests;
 #[cfg(test)]
 mod c_layout;
 #[cfg(test)]

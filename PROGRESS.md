@@ -4147,7 +4147,7 @@ against one may write to it.
 4. [x] `GspFwWprMeta`
 5. [x] Radix3 page tables for the GSP image
 6. [x] Falcon operations over the traits
-7. [ ] Booter: signature by fuse version, SEC2 load plan
+7. [x] Booter: signature by fuse version, SEC2 load plan
 8. [ ] The whole boot as a dry run (host transcript; `nvidia-test` in QEMU)
 9. [ ] GSP message queues
 10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
@@ -4288,3 +4288,28 @@ hang) and `SimClock` (a fixed step per read).
   per engine and ucode id, refusals) with zero writes.
 - Ran: `./corrode test` 414 passed, 0 failed, 6 ignored; `./corrode nv-test`
   46 + 2 doc. No boot path changed.
+
+Item 7 (2026-12-05, done 17:14): `nv::booter` -- `Booter::parse` (the load
+plan: app 0 to IMEM at 0, the data to DMEM at 0, boot ROM parameters with
+`pkc_data_offset` counted from the data), `fuse_version` (SEC2's fuse, reads
+only), `signature` (fuses 0 -> the last; otherwise the file's version minus
+the chip's), `patch` (payload copied with the signature at
+`patch_location`), `load_image`, and `run` on SEC2 (reset, DMA load, boot
+with the `GspFwWprMeta` address in mailboxes 0 and 1; mailbox 0 must be 0,
+else `Refused`). From Nova v6.18 `firmware/booter.rs`; the run from v6.19
+`gsp/boot.rs` (v6.18 stops before it).
+- Hardening: `HsFirmware::parse` (stage one) now adds header offsets with
+  `checked_add`. It could not overflow in practice -- each base is read
+  before it is added to, so it already lay inside the file -- but no longer
+  depends on that order.
+- Tests (`booter_tests.rs`, 6): a Booter file built by hand (plan, signature
+  choice for fuses 0..3 and `u32::MAX`, patch byte for byte, an unsigned file
+  copied as is); the fuse read from the simulator with zero writes; a run on
+  the simulated SEC2 (only SEC2 registers written, the DMEM base, the boot ROM
+  values, the last four writes: `BOOTVEC`, both mailboxes, `CPUCTL`) and a
+  refusal; every byte of the headers corrupted five ways and every
+  truncation; the real `booter_load`: payload 0xec00, IMEM 0x100+0x8900, DMEM
+  0x8a00+0x6200, pkc data 0x10, SEC2, ucode 3, 2 x 384-byte signatures,
+  patched for every fuse version it has, and run on the simulated SEC2: 137
+  IMEM and 98 DMEM transfers, 723 register writes.
+- Ran: `./corrode test` 420 passed, 0 failed, 6 ignored; `./corrode nv-test`.
