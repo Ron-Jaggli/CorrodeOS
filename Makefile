@@ -351,6 +351,25 @@ boot-test: iso
 	  if [ $$status -ne 0 ] && [ $$status -ne 124 ]; then exit $$status; fi
 	@echo "--- serial log captured ---"
 
+# NVIDIA, stage two: with no card, the driver runs the whole GSP boot in
+# ring 3 against a simulated GA104 and the real firmware files, and says
+# PASS if it reached the end writing only falcon registers. Never a card.
+# Needs the firmware on the boot medium (scripts/fetch-firmware.sh).
+nvidia-test: iso
+	@timeout --foreground $(BOOT_TIMEOUT) \
+	    qemu-system-x86_64 $(QEMU_FLAGS) < /dev/null > build/serial.log 2>&1 || true
+	@grep -a "^nvidia " build/serial.log || echo "nvidia-test: nothing from the NVIDIA driver"
+	@if [ -z "$(FIRMWARE)" ]; then \
+	    echo "nvidia-test: no firmware on the boot medium; the dry run was skipped  SKIP"; \
+	else \
+	    grep -aq "^nvidia     : ring 3 booted a simulated GA104, end to end *PASS" build/serial.log \
+	        && echo "nvidia-test: ring 3 dry run of the GSP boot reached its end    PASS" \
+	        || echo "nvidia-test: ring 3 dry run of the GSP boot reached its end    FAIL"; \
+	fi
+	@! grep -a "^nvidia " build/serial.log | grep -aq "FAIL" \
+	    && echo "nvidia-test: no nvidia check failed                          PASS" \
+	    || echo "nvidia-test: no nvidia check failed                          FAIL"
+
 # Verdigris, phases 1 and 2: boot and check hello.exe loaded, mapped as
 # its sections ask, said its line through the log, and exited, and that a
 # damaged copy was refused; then that console.exe's imports were bound to

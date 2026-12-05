@@ -12,4 +12,5 @@ bench = false
 
 [dependencies]
 corrode-rt = { path = "../rt" }
-corrode-nv = { path = "../../nv" }
+# `sim`: the simulated card, for the dry run when there is no real one.
+corrode-nv = { path = "../../nv", features = ["sim"] }

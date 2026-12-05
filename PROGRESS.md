@@ -4148,9 +4148,9 @@ against one may write to it.
 5. [x] Radix3 page tables for the GSP image
 6. [x] Falcon operations over the traits
 7. [x] Booter: signature by fuse version, SEC2 load plan
-8. [ ] The whole boot as a dry run -- split:
+8. [x] The whole boot as a dry run -- split:
    - 8a. [x] `nv::boot` end to end on the host, real files, transcript
-   - 8b. [ ] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
+   - 8b. [x] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
 9. [ ] GSP message queues
 10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
 11. [ ] What arming would take (design note)
@@ -4342,3 +4342,24 @@ how far it got and what it found; failures say the step.
   RISC-V never active), with zero writes where it stops before writing;
   buffers too small and files cut short: errors, no panics.
 - Ran: `./corrode test` 424 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 8b (2026-12-05, done 17:23): with no card, `user/nvidia` runs
+`corrode_nv::boot::boot_gsp` in ring 3 against `nv::sim` (the `sim` feature,
+turned on by `user/nvidia` alone; the kernel does not depend on `nv`), with
+the real firmware blobs it was handed and buffers in statics (it has no
+heap). Its recorder counts reads, writes, and writes outside the two falcon
+windows; PASS needs the last step reached and none of those. New boot test
+`nvidia-test` (no `abi/` slot or endpoint taken; the name was free in every
+worktree): the dry-run PASS line, and no `nvidia` FAIL; it says SKIP when the
+boot medium has no firmware.
+- `./corrode nvidia-test` (GPU=std):
+  ```
+  nvidia     : dry run: 3115 reads, 762 writes (0 outside the falcons), last step done
+  nvidia     : ring 3 booted a simulated GA104, end to end         PASS
+  nvidia-test: ring 3 dry run of the GSP boot reached its end    PASS
+  nvidia-test: no nvidia check failed                          PASS
+  ```
+  The same counts as the host run with the same files.
+- Ran: `./corrode test` 424 passed, 0 failed, 6 ignored (the write-split
+  test still finds no `.write32(` or `BarWrite` in `user/nvidia`);
+  `./corrode boot-test` 207 PASS (206 + this one), no FAIL.

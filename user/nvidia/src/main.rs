@@ -23,12 +23,23 @@
 //!    memory it found;
 //! 4. copies the VBIOS out through the PROM window and walks it as far as
 //!    the FWSEC descriptor the next stage will need.
+//!
+//! With no card -- always, in QEMU -- it also runs stage two as a dry run:
+//! the whole GSP boot (`corrode_nv::boot`) against a simulated GA104 in its
+//! own memory, with the real firmware files, and says PASS if it reached
+//! the end writing only falcon registers. The simulator is the only thing
+//! that can be written; the real BAR0 below is `BarRead` alone.
 
 #![no_std]
 #![no_main]
 
 use corrode_nv::bar::{in_range, BarRead};
+use corrode_nv::boot::{self, Buffers, Files, Placement, Report, Step};
+use corrode_nv::chip::Chipset;
+use corrode_nv::falcon::{GSP, SEC2};
+use corrode_nv::fb::{FbLayout, VgaWorkspace};
 use corrode_nv::firmware::{elf_section, HsFirmware, RiscvDescriptor};
+use corrode_nv::sim::{self, Access, Recorder, Sim, SimClock};
 use corrode_nv::{probe, regs, vbios};
 use corrode_rt::abi::{kind, nvidia};
 use corrode_rt::device::{Config, Mmio};
@@ -263,9 +274,134 @@ fn card() {
     );
 }
 
+/// What the dry run's simulator keeps: counts, and how many writes landed
+/// anywhere but the GSP's and SEC2's falcon registers (there should be none).
+#[derive(Default)]
+struct Counts {
+    reads: usize,
+    writes: usize,
+    stray: usize,
+}
+
+impl Recorder for Counts {
+    fn record(&mut self, access: Access) {
+        match access {
+            Access::Read { .. } => self.reads += 1,
+            Access::Write { offset, .. } => {
+                self.writes += 1;
+                let falcon = [GSP, SEC2]
+                    .iter()
+                    .any(|engine| (engine.base..engine.base + 0x2000).contains(&offset));
+                if !falcon {
+                    self.stray += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Scratch for the dry run, which has no heap: the simulated card's VBIOS,
+/// the copy the boot reads out of it, FWSEC's ucode, Booter's payload, and
+/// the radix3 tables (33 pages for the `570.144` image).
+static mut SIM_VBIOS: [u8; sim::VBIOS_LEN] = [0; sim::VBIOS_LEN];
+static mut ROM_COPY: [u8; 0x1_0000] = [0; 0x1_0000];
+static mut FWSEC: [u8; 0x1000] = [0; 0x1000];
+static mut BOOTER: [u8; 0x1_0000] = [0; 0x1_0000];
+static mut RADIX3: [u8; 0x2_2000] = [0; 0x2_2000];
+
+/// With no card, run the whole GSP boot -- the code a card would get, the
+/// same `corrode_nv::boot` the build host tests -- against a simulated
+/// GA104 in this task's own memory, with the real firmware files. Nothing
+/// leaves this task: the simulator is a register file, and its side of the
+/// boot is scripted. A pass means the sequence ran to its end in ring 3,
+/// not that any card would accept it.
+fn dry_run() {
+    let (Some(booter_load), Some(bootloader), Some(gsp)) = (
+        blob(nvidia::BOOTER_LOAD),
+        blob(nvidia::BOOTLOADER),
+        blob(nvidia::GSP),
+    ) else {
+        println!("dry run: not every firmware file it needs was handed over; skipped");
+        return;
+    };
+    let files = Files {
+        booter_load,
+        bootloader,
+        gsp,
+    };
+    // SAFETY: these statics are used here alone, and this runs once.
+    let (vbios, rom, fwsec, booter, radix3) = unsafe {
+        (
+            &mut *(&raw mut SIM_VBIOS),
+            &mut *(&raw mut ROM_COPY),
+            &mut *(&raw mut FWSEC),
+            &mut *(&raw mut BOOTER),
+            &mut *(&raw mut RADIX3),
+        )
+    };
+    sim::build_vbios(vbios);
+    let mut bar = Sim::ga104(vbios, Counts::default());
+    // The card's side of FWSEC-FRTS is scripted: WPR2 appears where the
+    // layout, worked out here separately, puts FRTS.
+    let frts = RiscvDescriptor::parse(bootloader)
+        .ok()
+        .zip(elf_section(gsp, b".fwimage").ok())
+        .and_then(|((bin, _), image)| {
+            FbLayout::new(
+                Chipset::Ga104,
+                u64::from(sim::GA104_FB_MIB) << 20,
+                VgaWorkspace::Register(0),
+                u64::from(bin.data_size),
+                image.len() as u64,
+            )
+            .ok()
+        })
+        .map_or(0..0, |layout| layout.frts);
+    bar.script_gsp_boot(frts);
+    let clock = SimClock::new(1_000);
+    let mut report = Report::default();
+    let result = boot::boot_gsp(
+        &mut bar,
+        &clock,
+        &files,
+        Buffers {
+            rom,
+            fwsec,
+            booter,
+            radix3,
+        },
+        &Placement::DRY_RUN,
+        &mut report,
+    );
+    let counts = bar.into_recorder();
+    let reached = report.reached.map_or("none", |step| step.name());
+    match result {
+        Ok(()) => println!(
+            "dry run: {} reads, {} writes ({} outside the falcons), last step {}",
+            counts.reads, counts.writes, counts.stray, reached
+        ),
+        Err(failed) => println!(
+            "dry run: failed at {}: {:?} ({} reads, {} writes)",
+            failed.step.name(),
+            failed.error,
+            counts.reads,
+            counts.writes
+        ),
+    }
+    let passed = result.is_ok() && report.reached == Some(Step::Done) && counts.stray == 0;
+    println!(
+        "{:<52}{}",
+        "ring 3 booted a simulated GA104, end to end",
+        if passed { "PASS" } else { "FAIL" }
+    );
+}
+
 fn main() {
     corrode_rt::log::set(nvidia::LOG);
     firmware();
+    if identify(nvidia::DEVICE).map(|(k, _)| k) != Ok(kind::PCI_DEVICE) {
+        dry_run();
+    }
     card();
     report(nvidia::LABEL_DONE, [0; 4]);
 }
