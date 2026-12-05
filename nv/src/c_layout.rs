@@ -298,7 +298,14 @@ pub fn typedefs_with(
         if kind != "struct" && kind != "union" {
             // `typedef Known Alias;`
             if tokens.get(at + 3).map(String::as_str) == Some(";") {
-                if let Some(layout) = known.get(&tokens[at + 1]).cloned() {
+                let alias = known.get(&tokens[at + 1]).cloned().or_else(|| {
+                    scalar(&tokens[at + 1]).map(|n| Layout {
+                        size: n,
+                        align: n,
+                        fields: Vec::new(),
+                    })
+                });
+                if let Some(layout) = alias {
                     known.insert(tokens[at + 2].clone(), layout);
                 }
             }

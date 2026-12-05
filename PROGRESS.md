@@ -4152,7 +4152,7 @@ against one may write to it.
    - 8a. [x] `nv::boot` end to end on the host, real files, transcript
    - 8b. [x] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
 9. [x] GSP message queues
-10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
+10. [x] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
 11. [ ] What arming would take (design note)
 12. [ ] Write-up (numbered section, README, full suites)
 
@@ -4405,3 +4405,30 @@ OpenRM `message_queue_priv.h`, `msgq_priv.h`, `msgq.c`,
   garbage received without a panic.
 - Ran: `./corrode test` 432 passed, 0 failed, 6 ignored; `./corrode nv-test`.
   No boot path changed.
+
+Item 10 (2026-12-05): `nv::rpc` -- `SystemInfo::encode` (`GspSystemInfo`,
+928 bytes: BAR0/1/3 addresses, bus-device-function, `maxUserVa`, the PCI
+config mirror, device/subsystem/revision ids; everything else zero, as Nova
+v6.19's `GspSetSystemInfo::init` leaves it) and `encode_registry`
+(`PACKED_REGISTRY_TABLE` + DWORD `PACKED_REGISTRY_ENTRY`s + NUL-terminated
+keys; `NOVA_REGISTRY` holds Nova's three keys), with function numbers 72 and
+73. Encoding only. Layouts from OpenRM `gsp_static_config.h`, `g_os_nvoc.h`,
+`gpu_acpi_data.h`, `g_chipset_nvoc.h`; numbers from `rpc_global_enums.h`.
+- **Disagreements** (OpenRM `RmPackageRegistry` / `regCopyEntriesToPackedBuffer`
+  vs Nova v6.19 `SetRegistry`; v6.18 has neither): the table's `size` -- OpenRM
+  counts the whole table including its 8-byte header (117 for Nova's keys),
+  Nova only the entries and strings (109); a DWORD entry's `length` -- OpenRM 4,
+  Nova 0. **Followed OpenRM**, whose GSP-RM reads the table. Neither has been
+  sent to a card, so which one GSP-RM actually minds is not known.
+- `c_layout` learned scalar aliases (`typedef NvU32 NV_STATUS;`); fed six
+  headers, it lays out `GspSystemInfo` with `BUSINFO` (10), `ACPI_METHOD_DATA`
+  (676 -- worked by hand too) and `GSP_VF_INFO` (40) inside it.
+- Tests (`rpc_tests.rs`, 5): every offset used and every size against the
+  headers, and 72/73 against `rpc_global_enums.h`; the system info for a
+  made-up 3060 Ti on a bus, every other byte zero and nothing written past
+  928; Nova's registry byte for byte (117 bytes, names at 56/76/98); buffers
+  one byte short and empty/NUL keys refused, an empty table; both sent down
+  the command queue in Nova's order and received intact by a loopback GSP
+  (functions 72 and 73, sequences 0 and 1, one element each).
+- Ran: `./corrode test` 437 passed, 0 failed, 6 ignored; `./corrode nv-test`. No boot path
+  changed.

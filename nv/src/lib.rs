@@ -38,6 +38,7 @@ pub mod msgq;
 pub mod probe;
 pub mod radix3;
 pub mod regs;
+pub mod rpc;
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;
 pub mod vbios;
@@ -83,6 +84,8 @@ mod fb_tests;
 mod msgq_tests;
 #[cfg(test)]
 mod radix3_tests;
+#[cfg(test)]
+mod rpc_tests;
 #[cfg(test)]
 mod sim_tests;
 #[cfg(test)]
