@@ -80,7 +80,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
+.PHONY: nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test
 .PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
@@ -785,6 +785,36 @@ zoom-test: iso
 	    || echo "zoom-test: the terminal zoomed in as it opened        FAIL"
 	@test -s build/zoom-in.ppm && pnmtopng build/zoom-in.ppm > build/zoom-in.png 2>/dev/null && rm -f build/zoom-in.ppm || true
 	@test -s build/zoom.ppm && pnmtopng build/zoom.ppm > build/zoom.png 2>/dev/null && rm -f build/zoom.ppm && echo "wrote build/zoom.png" || true
+
+# An image like the ISO but for lines added to its /etc/desktop.conf:
+# $(call conf_iso,NAME,LINES) makes build/NAME.iso (LINES as printf takes them).
+define conf_iso
+	@rm -rf build/$(1)_root build/$(1)_iso_root build/$(1).iso
+	@cp -r root build/$(1)_root && printf '$(2)' >> build/$(1)_root/etc/desktop.conf
+	@cp -r $(ISO_ROOT) build/$(1)_iso_root
+	@tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
+	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/$(1)_root -cf build/$(1)_iso_root/boot/files/root.tar .
+	@LIMINE_DIR=$(LIMINE_DIR) bash scripts/seal-iso.sh build/$(1)_iso_root build/$(1).iso > /dev/null 2>&1
+endef
+
+# `dock = off`, and Alt+, still brings Settings: started through the
+# launcher the dock would have asked; Alt+, again only focuses it.
+# build/nodock.png is the desktop with Settings and no dock.
+nodock-test: iso
+	$(call conf_iso,nodock,\ndock = off\n)
+	@rm -f build/nodock.ppm build/nodock.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "sendkey alt-comma"; sleep 2; echo "sendkey alt-comma"; sleep 1.5; \
+	   echo "screendump build/nodock.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),build/nodock.iso,$(QEMU_COMMON)) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^(desktop|settings|dock) " $(OUT)/serial.log | grep -v "PASS\|pointer moved" | tail -8
+	@! grep -aq "^dock       : " $(OUT)/serial.log \
+	    && test "$$(grep -ac '^desktop    : starting Settings without a dock' $(OUT)/serial.log)" = 1 \
+	    && grep -aq "^settings   : " $(OUT)/serial.log \
+	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
+	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
+	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
 
 # A window fading shows no line under its title bar. The frame behind a
 # titled window is the bar and one corner's radius more, reaching under

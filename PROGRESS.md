@@ -332,8 +332,8 @@ The short version, for reading first. The numbered log below has the detail.
   Super modifier yet, and Alt is what Plasma uses.
 - Known gap: Alt+Tab switches at once. There is no macOS-style switcher
   overlay while Alt is held.
-- Known gap: Alt+, needs the dock (`dock = off` means it can only focus a
-  Settings window that is already open).
+- ~~Known gap: Alt+, needs the dock (`dock = off` means it can only focus a
+  Settings window that is already open).~~ Closed in section 104.
 - Screenshot: `build/progress-10-shortcuts.png`.
 
 ## 13. Dock hover
@@ -3967,6 +3967,24 @@ no claim about perceived smoothness.
     `test-all` until a row names it;
   - `GPU=virtio` is a knob for the whole run, not a per-test column;
   - the mapping is by path prefix, not by what a change calls.
+
+## 104. Alt+, with the dock off
+
+- With `dock = off`, Alt+, now starts Settings itself: the desk asks the
+  launcher directly (`input::launch(launcher::SETTINGS)`), the same call the
+  dock's icon makes, without needing a dock to exist. "desktop : starting
+  Settings without a dock" in the log. An open Settings is still only
+  brought forward.
+- Same fix for Alt+Space's "show in Files" (reveal): with no dock and no
+  Files open it starts Files through the launcher and hands it the path, as
+  the dock path does. It used to say "no dock to start Files from".
+- New `./corrode nodock-test`: an image whose desktop.conf adds `dock = off`
+  (the Makefile's new `conf_iso` helper, made for this and reusable), Alt+,
+  twice: one start, no dock line in the log, Settings opens
+  (`build/nodock.png`). Fails before the fix (no start line, no Settings).
+  shortcut-test, reveal-test and search-test still PASS.
+- Known gap: Alt+Space search itself still needs the dock: it searches the
+  dock's apps ("no dock to search").
 
 ## Loop state
 

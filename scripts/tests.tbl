@@ -78,3 +78,4 @@ fault-test          ser   kernel/src/arch kernel/src/mm kernel/src/irq.rs
 wx-test             ser   kernel/src/arch kernel/src/mm kernel/src/memory.rs
 stack-test          ser   kernel/src/arch kernel/src/mm kernel/src/task kernel/src/context.rs
 user-test           ser   kernel/src/arch kernel/src/mm kernel/src/syscall.rs kernel/src/grants.rs
+nodock-test         par   kernel/src/input.rs kernel/src/dock.rs theme/

@@ -2586,7 +2586,11 @@ impl Desk {
                 }
                 None => println!("desktop    : no Files to show {} in", path),
             },
-            (None, None) => println!("desktop    : no dock to start Files from"),
+            // No dock: ask the launcher it would have asked.
+            (None, None) => {
+                self.reveal = Some(words);
+                launch(launcher::FILES);
+            }
         }
     }
 
@@ -2745,7 +2749,12 @@ impl Desk {
                             dock.launch(icon, scene, now);
                         }
                     }
-                    (None, None) => println!("desktop    : no dock to start Settings from"),
+                    // No dock (`dock = off`): the launcher the dock would
+                    // have asked, asked directly.
+                    (None, None) => {
+                        println!("desktop    : starting Settings without a dock");
+                        launch(launcher::SETTINGS);
+                    }
                 }
             }
         }
