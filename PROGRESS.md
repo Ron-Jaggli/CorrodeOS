@@ -4126,3 +4126,52 @@ Done so far (each its own commit; ran `./corrode test` and `iso` each time):
 
 Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
 see the Audit in the numbered section when written.
+
+## NVIDIA loop state
+
+Prompt: `docs/prompts/nvidia-5h.md` (in the shared checkout). Stage two of the
+NVIDIA driver: the GSP boot as code tested on the build host against a
+simulated card. **Nothing here has run on a card**, and nothing that could run
+against one may write to it.
+
+- Start: 2026-12-05T16:46:14-06:00
+- Wrap-up (start nothing new): 2026-12-05T21:26:14-06:00
+- Stop: 2026-12-05T21:46:14-06:00
+- Worktree `/home/gold/Projects/CorrodeOS-nvidia`, branch `nvidia`.
+  References read from `/home/gold/Projects/CorrodeOS/ref-ogkm` (not in the
+  worktree, ignored) and Nova v6.18 on the web.
+
+1. [x] Setup and baseline
+2. [ ] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
+3. [ ] The framebuffer layout (`FbLayout`)
+4. [ ] `GspFwWprMeta`
+5. [ ] Radix3 page tables for the GSP image
+6. [ ] Falcon operations over the traits
+7. [ ] Booter: signature by fuse version, SEC2 load plan
+8. [ ] The whole boot as a dry run (host transcript; `nvidia-test` in QEMU)
+9. [ ] GSP message queues
+10. [ ] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
+11. [ ] What arming would take (design note)
+12. [ ] Write-up (numbered section, README, full suites)
+
+Baseline (item 1, 2026-12-05):
+- **Choice:** the branch is cut from 5ab9b9a, not the shared checkout's HEAD
+  dcf1ff1. dcf1ff1 does not build as committed: its `Cargo.lock` has three
+  damaged `[[package]]` entries (cargo refuses it), `net::start(grants_task)`
+  sits inside a doc comment in `kernel/src/main.rs`, and `corrode_abi::net`
+  does not resolve; the repair is in the shared checkout's uncommitted
+  changes, which are someone else's. 5ab9b9a is the last commit recorded as
+  passing (381 host tests, 26 boot tests), it holds stage one (0ae4cbb), and
+  the other worktrees (`CorrodeOS-gui`, `CorrodeOS-qol`) stand on it too.
+- `./corrode test`: 381 passed, 0 failed, 6 ignored (`corrode-nv`: 15).
+- `./corrode boot-test` (GPU=std), the `nvidia :` lines:
+  ```
+  nvidia     : no card; starting the driver for its 4 firmware file(s) alone
+  nvidia     : hand the driver what it may look at, read-only      PASS
+  nvidia     : booter_load: 59 KiB for SEC2 (engines 0x1, ucode 3), 2 signature(s), fuse version 1
+  nvidia     : booter_unload: 39 KiB for SEC2 (engines 0x1, ucode 3), 2 signature(s), fuse version 1
+  nvidia     : bootloader: RISC-V, 10 KiB code, 4 KiB data
+  nvidia     : gsp: GSP-RM image 60 MiB, 4096 bytes of Ampere signatures
+  nvidia     : ring 3 parsed every firmware file it was handed     PASS
+  nvidia     : no card was handed over; nothing more to look at
+  ```
