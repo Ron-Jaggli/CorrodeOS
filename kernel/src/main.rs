@@ -2544,13 +2544,17 @@ fn serve(serves: Serves) {
         let Some((surface, width, height, _)) = windows::shape(index) else {
             continue;
         };
-        let issued = cap::issue_to(
+        let shown = cap::issue_to(
             0,
             WINDOW_SURFACES + surface,
             cap::Object::Surface(surface),
             cap::Rights::ALL,
         )
-        .is_ok()
+        .is_ok();
+        // Only now, with the painter's capability in place, is the window
+        // the painter's to show.
+        windows::announce(index);
+        let issued = shown
             && cap::issue(
                 SERVICE_SPARE_SLOT,
                 cap::Object::Window(index),
@@ -4352,7 +4356,13 @@ impl Screen {
                 // they overlap nothing. The mapping is never removed.
                 unsafe { renderer.attach_surface(index as u32, base, width, height) }.is_ok()
             }
-            Screen::Remote(renderer) => renderer.attach_surface(slot, index as u32).is_ok(),
+            Screen::Remote(renderer) => match renderer.attach_surface(slot, index as u32) {
+                Ok(()) => true,
+                Err(error) => {
+                    println!("desktop    : the display driver would not take surface {index}: {error:?}");
+                    false
+                }
+            },
         }
     }
 

@@ -4411,6 +4411,28 @@ no claim about perceived smoothness.
   question as settings in the vault (section 111).
 - Not implemented. Nothing any program sees has changed.
 
+## 118. A window is the painter's only once its surface capability exists
+
+- Found by the final run under `GPU=virtio` (churn-test, surfaces-test and
+  nodock-test FAIL; one at a time churn-test still failed): "the display
+  driver would not take surface 2: Ipc(Empty)" -- now logged, with the
+  error; before, only "the renderer cannot show window 8". The window then
+  was never managed: in nodock-test a second Alt+, started a second
+  Settings, in churn-test its `exit` went nowhere.
+- The cause: `windows::open` handed the new window to the painter (the
+  `NEW` list) before the window server had issued the painter's
+  capability to its surface. Always a race; section 105 made it a likely
+  one by printing a line (milliseconds, on serial) in between, and under
+  virtio the painter, which gives the surface to the driver by that
+  capability, won it. The software renderer reads the surface by its
+  number and never noticed.
+- Fix: `windows::open` no longer gives the window to the painter;
+  `windows::announce` does, called by the window server right after the
+  capability is issued.
+- Checked under `GPU=virtio`, one at a time: churn-test, nodock-test,
+  surfaces-test and frames-test PASS, and no "would not take surface" in
+  any log. The full suite on both GPUs is run again after it (loop state).
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

@@ -196,11 +196,21 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         });
         table.len() - 1
     });
-    without_interrupts(|| NEW.lock().push(index));
+    // Not given to the painter yet: [`announce`] does that once the window
+    // server has issued the painter's capability to its surface, which the
+    // painter needs to show it.
     if listed {
         crate::println!("desktop    : window {index} is shown as {:?}", display_title(index));
     }
     Some(index)
+}
+
+/// Give window `index` to the painter to show and place. Called by the
+/// window server after it has issued the painter's capability to the
+/// window's surface: before that, the painter would find the slot empty
+/// and could not show it (seen under `GPU=virtio`, PROGRESS 118).
+pub fn announce(index: usize) {
+    without_interrupts(|| NEW.lock().push(index));
 }
 
 /// The numbers the open windows titled `title` have, and how many windows
