@@ -4684,13 +4684,16 @@ Started 2026-11-29; resumed 2026-12-05 as a self-paced loop.
    kept: **proposed, waiting for a decision** (117, verdigris/DESIGN.md)
 6. [x] Found by the final run and fixed: a new window could reach the
    painter before its surface capability existed (118)
-7. [ ] The full suite on both GPUs after 118 (below, when it ends)
+7. [x] The full suite on both GPUs after 118 (below)
 
 Runs recorded (`./corrode test-all`, 61 tests):
 - before 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
   rekey-test), 2 RAN; `GPU=virtio`, one at a time: 55 PASS, 4 FAIL
   (churn, surfaces, nodock -- section 118 -- and rekey), 2 RAN.
 - after 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
-  rekey-test), 2 RAN.
+  rekey-test), 2 RAN; `GPU=virtio`, one at a time: 58 PASS, 1 FAIL
+  (rekey-test), 2 RAN, and no "would not take surface" in any log.
+- Host tests (`./corrode test`): 410 PASS, 0 FAIL (381 at 5ab9b9a).
+- Loop stopped: everything is done but the two decisions in 111 and 117.
 - vault-test and rekey-test fail on HEAD (5ab9b9a) too: the lock screen
   is not up yet when the test types its wrong passcode (section 103).
