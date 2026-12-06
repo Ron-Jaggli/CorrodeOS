@@ -238,6 +238,8 @@ impl Browser {
         let mut output = String::new();
         let mut line = String::new();
         let mut lines = 0;
+        let mut note = String::new();
+        let mut notes: Vec<String> = Vec::new();
         let ended = corrode_rt::win::run(&format!("{path}\n"), |piece, ends| {
             line.push_str(piece);
             if ends {
@@ -249,7 +251,19 @@ impl Browser {
                 line.clear();
                 lines += 1;
             }
+        }, |piece, ends| {
+            // The kernel's notes on how it ended, after its last line:
+            // shown below it, and not counted.
+            note.push_str(piece);
+            if ends {
+                println!("{name}: {note}");
+                notes.push(core::mem::take(&mut note));
+            }
         });
+        for note in &notes {
+            output.push_str(note);
+            output.push('\n');
+        }
         output.push_str(&line);
         use corrode_rt::win::Ended;
         let note = match ended {

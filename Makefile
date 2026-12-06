@@ -187,13 +187,17 @@ HELLO_C_EXE := build/hello-c.exe
 # hand, prints "NAME: N of M checks passed", and exits with its failures.
 C_TESTS := args printf heap files strings stdout bigstack
 C_TEST_EXES := $(C_TESTS:%=build/c/%.exe)
+# Staged, not scored as C tests: threads.exe, which Verdigris refuses for
+# imports it does not have (win --why), and two that fault (null.exe
+# writes through a null pointer, illegal.exe executes ud2).
+C_EXTRA_EXES := build/c/threads.exe build/c/null.exe build/c/illegal.exe
 ROOT_FILES := $(shell find root 2>/dev/null)
 # With reader.exe at /programs/reader, spin.exe (which never ends) at
 # /programs/spin, fault.exe (which faults) at /programs/fault and dir.exe
 # (compiled, not assembled) at /programs/dir, for the terminal's `win`:
 # after
 # every other top folder, so none of them moves in Files.
-$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) verdigris/c/lines.txt
+$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) $(C_EXTRA_EXES) verdigris/c/lines.txt
 	@mkdir -p build
 	@rm -rf build/root_staged && cp -r root build/root_staged
 	@mkdir -p build/root_staged/programs/reader && cp $(READER_EXE) build/root_staged/programs/reader/reader.exe
@@ -201,7 +205,7 @@ $(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(H
 	@mkdir -p build/root_staged/programs/fault && cp $(FAULT_EXE) build/root_staged/programs/fault/fault.exe
 	@mkdir -p build/root_staged/programs/dir && cp $(DIR_EXE) build/root_staged/programs/dir/dir.exe
 	@mkdir -p build/root_staged/programs/c && cp $(HELLO_C_EXE) build/root_staged/programs/c/hello.exe
-	@cp $(C_TEST_EXES) verdigris/c/lines.txt build/root_staged/programs/c/
+	@cp $(C_TEST_EXES) $(C_EXTRA_EXES) verdigris/c/lines.txt build/root_staged/programs/c/
 	tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/root_staged -cf $@ .
 
@@ -842,6 +846,41 @@ tmp-test: iso
 	    && echo "tmp-test: written in the terminal, seen in Files      PASS" \
 	    || echo "tmp-test: written in the terminal, seen in Files      FAIL"
 	@test -s build/tmp.ppm && pnmtopng build/tmp.ppm > build/tmp.png 2>/dev/null && rm -f build/tmp.ppm && echo "wrote build/tmp.png" || true
+
+# Verdigris failing usefully, in a terminal in /programs/c: `win --list`
+# (what Verdigris has, from kernel32's export table), `win --why
+# threads.exe` (every import it lacks, nothing run), `win threads.exe`
+# (refused, with the same list), then `win null.exe` and `win illegal.exe`,
+# which fault: each says where, as module + offset (build/winwhy.png).
+WINWHY_CD := c d spc slash p r o g r a m s slash c ret
+WINWHY_LIST := w i n spc minus minus l i s t ret
+WINWHY_WHY := w i n spc minus minus w h y spc t h r e a d s dot e x e ret
+WINWHY_REFUSED := w i n spc t h r e a d s dot e x e ret
+WINWHY_NULL := w i n spc n u l l dot e x e ret
+WINWHY_ILLEGAL := w i n spc i l l e g a l dot e x e ret
+winwhy-test: iso
+	@rm -f build/winwhy.ppm build/winwhy.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for line in "$(WINWHY_CD)" "$(WINWHY_LIST)" "$(WINWHY_WHY)" "$(WINWHY_REFUSED)" "$(WINWHY_NULL)" "$(WINWHY_ILLEGAL)"; do \
+	       for key in $$line; do echo "sendkey $$key"; sleep 0.12; done; sleep 3; \
+	   done; \
+	   echo "screendump build/winwhy.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 120 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^terminal   : win|^win-watch" $(OUT)/serial.log | cut -c1-150 || echo "winwhy-test: nothing"
+	@grep -aqE "^terminal   : win --list: [1-9][0-9]* functions" $(OUT)/serial.log \
+	    && test "$$(grep -acE '^terminal   : win: /programs/c/threads.exe: [1-9][0-9]* imports Verdigris does not have' $(OUT)/serial.log)" = 2 \
+	    && ! grep -aq "^desktop    : /programs/c/threads.exe started" $(OUT)/serial.log \
+	    && echo "winwhy-test: --list, --why and a refusal say what lacks PASS" \
+	    || echo "winwhy-test: --list, --why and a refusal say what lacks FAIL"
+	@grep -aqE "^win-watch  : null.exe: fault at null.exe\+0x[0-9a-f]+, writing 0x0" $(OUT)/serial.log \
+	    && grep -aqE "^win-watch  : illegal.exe: fault at illegal.exe\+0x[0-9a-f]+[[:space:]]*$$" $(OUT)/serial.log \
+	    && grep -aqE "^terminal   : win: illegal.exe faulted: illegal instruction" $(OUT)/serial.log \
+	    && echo "winwhy-test: a fault says where, as module + offset    PASS" \
+	    || echo "winwhy-test: a fault says where, as module + offset    FAIL"
+	@test -s build/winwhy.ppm && pnmtopng build/winwhy.ppm > build/winwhy.png 2>/dev/null && rm -f build/winwhy.ppm && echo "wrote build/winwhy.png" || true
 
 # The clipboard. In a terminal: "echo ab", Alt+C copies the line, Ctrl+C
 # drops it, Alt+V twice types it back twice, Return runs "echo abecho ab".

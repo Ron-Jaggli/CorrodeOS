@@ -2169,6 +2169,9 @@ fn serve(serves: Serves) {
 
     // `window::RUN_TEXT` so far: whose, and what.
     let mut run_text: Option<(usize, alloc::string::String)> = None;
+    // Set once a `WIN_MISSING` has read the text: the next `RUN_TEXT` starts
+    // new text rather than adding to a path that was only asked about.
+    let mut run_text_read = false;
     loop {
         let Ok(received) = ipc::recv(SERVICE_ENDPOINT_SLOT, None, Some(SERVICE_REPLY_SLOT)) else {
             return;
@@ -2248,6 +2251,9 @@ fn serve(serves: Serves) {
             // Collected for the `RUN` after it, on the runner's endpoint
             // alone: anywhere else nothing is kept, so no other program can
             // spoil a run between its text and its `RUN`.
+            if core::mem::take(&mut run_text_read) {
+                run_text = None;
+            }
             if runner && run_text.as_ref().is_none_or(|(from, _)| *from != received.from) {
                 run_text = Some((received.from, alloc::string::String::new()));
             }
@@ -2264,6 +2270,21 @@ fn serve(serves: Serves) {
             let _ = ipc::reply(SERVICE_REPLY_SLOT, answer, None);
             continue;
         }
+        if matches!(received.message.label, window::WIN_EXPORTS | window::WIN_MISSING) {
+            let label = received.message.label;
+            let (which, part) = ((words[0] >> 1) as usize, words[0] & 1);
+            if label == window::WIN_MISSING {
+                run_text_read = true;
+            }
+            let staged = run_text.as_ref().filter(|(from, _)| *from == received.from).map(|(_, text)| text.as_str());
+            let answer = if !runner {
+                [u64::MAX, 5, 0, 0]
+            } else {
+                verdigris::listed(label == window::WIN_MISSING, staged.unwrap_or(""), which, part)
+            };
+            let _ = ipc::reply(SERVICE_REPLY_SLOT, ipc::Message { label, words: answer }, None);
+            continue;
+        }
         if received.message.label == window::RUN && !runner {
             println!(
                 "desktop    : refused to run a program for task {}: it holds no runner capability",
@@ -2274,6 +2295,7 @@ fn serve(serves: Serves) {
             continue;
         }
         if received.message.label == window::RUN {
+            run_text_read = false;
             let text = run_text.take().filter(|(from, _)| *from == received.from).map(|(_, text)| text);
             let (answer, transfer) = verdigris::run_windows(received.from, text.as_deref().unwrap_or(""));
             let _ = ipc::reply(SERVICE_REPLY_SLOT, ipc::Message { label: window::RUN, words: answer }, transfer);

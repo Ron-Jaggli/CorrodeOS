@@ -211,6 +211,80 @@ pub fn load_pe(file: &[u8]) -> Result<Image, LoadError> {
     build(pe.entry(), pe.segments(), |each| pe.moved_fixups(each), stack_pages, 8 + 32)
 }
 
+/// kernel32's export table, from the read-only segment at its base, and
+/// whether an address lies inside kernel32 at all.
+fn kernel32_exports(kernel32: &[u8]) -> Result<(Exports<'_>, Elf<'_>), LoadError> {
+    use corrode_abi::verdigris::{KERNEL32_BASE, TEB};
+    let runtime = Elf::parse(kernel32, KERNEL32_BASE..TEB).map_err(LoadError::Format)?;
+    let exports = runtime
+        .segments()
+        .find(|segment| segment.address == KERNEL32_BASE && !segment.writable && !segment.executable)
+        .and_then(|segment| Exports::parse(segment.data))
+        .ok_or(LoadError::NoExports)?;
+    Ok((exports, runtime))
+}
+
+/// Every function Verdigris's kernel32 offers, by DLL and name, to `each`:
+/// the table the loader binds imports from, so what `win --list` shows
+/// can never disagree with what a program is given.
+pub fn each_export(kernel32: &[u8], mut each: impl FnMut(&[u8], &[u8])) -> Result<(), LoadError> {
+    let (exports, _) = kernel32_exports(kernel32)?;
+    for (dll, name, _) in exports.iter() {
+        // The loader's own entry, not something a program can import.
+        if dll != b"verdigris" {
+            each(dll, name);
+        }
+    }
+    Ok(())
+}
+
+/// Where the Windows program `file` lies once loaded: its base (where it
+/// asked to be, or where it is moved to, as [`load_windows`] puts it) and
+/// the end of its last section.
+pub fn windows_image(file: &[u8]) -> Option<(u64, u64)> {
+    use corrode_abi::verdigris::KERNEL32_BASE;
+    let pe = Pe::parse(file, layout::IMAGE_BASE..KERNEL32_BASE).ok()?;
+    let end = pe.segments().map(|segment| segment.address + segment.len).max()?;
+    Some((pe.base(), end))
+}
+
+/// The function of kernel32's (by its export table) that `address` is in:
+/// its DLL, its name, and how far in. The nearest export at or below it in
+/// kernel32's code; `None` outside kernel32's code.
+pub fn kernel32_function_at(kernel32: &[u8], address: u64) -> Option<(alloc::string::String, alloc::string::String, u64)> {
+    let (exports, runtime) = kernel32_exports(kernel32).ok()?;
+    let in_code = |at: u64| {
+        runtime
+            .segments()
+            .any(|segment| segment.executable && (segment.address..segment.address + segment.len).contains(&at))
+    };
+    if !in_code(address) {
+        return None;
+    }
+    let (dll, name, at) = exports
+        .iter()
+        .filter(|(dll, _, at)| *dll != b"verdigris" && *at <= address && in_code(*at))
+        .max_by_key(|(_, _, at)| *at)?;
+    let text = |bytes: &[u8]| alloc::string::String::from_utf8_lossy(bytes).into_owned();
+    Some((text(dll).to_ascii_lowercase(), text(name), address - at))
+}
+
+/// Every import of the Windows program `file` that kernel32 does not have,
+/// by DLL and name, to `each`: exactly what [`load_windows`] would refuse
+/// it for, without loading it.
+pub fn each_missing_import(file: &[u8], kernel32: &[u8], mut each: impl FnMut(&[u8], &[u8])) -> Result<(), LoadError> {
+    use corrode_abi::verdigris::KERNEL32_BASE;
+    let pe = Pe::parse(file, layout::IMAGE_BASE..KERNEL32_BASE).map_err(LoadError::Pe)?;
+    let (exports, runtime) = kernel32_exports(kernel32)?;
+    let in_runtime = |address: &u64| {
+        runtime
+            .segments()
+            .any(|segment| (segment.address..segment.address + segment.len).contains(address))
+    };
+    pe.each_unresolved(|dll, name| exports.find(dll, name).filter(in_runtime), |import| each(import.dll, import.name));
+    Ok(())
+}
+
 /// Build a fresh address space from a Windows program that imports from
 /// kernel32, and Verdigris's kernel32 (see `verdigris/DESIGN.md`).
 ///

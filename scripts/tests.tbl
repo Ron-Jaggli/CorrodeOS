@@ -85,3 +85,4 @@ complete-test       par   line/ shell/ user/terminal
 clipboard-test      par   kernel/src/clipboard.rs kernel/src/input.rs user/terminal user/settings user/ui line/
 tmp-test            par   kernel/src/tmpfs.rs shell/ user/terminal user/files user/ui
 frames-test         par   kernel/src/task kernel/src/mm kernel/src/memory.rs kernel/src/surface.rs kernel/src/windows.rs kernel/src/grants.rs kernel/src/cap
+winwhy-test         par   kernel/src/verdigris.rs kernel/src/task/user.rs kernel/src/arch verdigris/ user/terminal user/rt shell/src/windows.rs

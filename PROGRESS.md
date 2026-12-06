@@ -4327,6 +4327,72 @@ no claim about perceived smoothness.
   fifteen) is quiet, the check can still flip; then every window shows it
   in the log.
 
+## 115. Verdigris says why a program was refused: `win --why`, `win --list`
+
+- Before, a program refused for an import Verdigris lacks said "not a
+  program Verdigris runs" in the terminal and the reason only in the
+  kernel log, and only the first missing import (`Pe::bind` stops there).
+- `corrode_pe::Pe::each_unresolved` gives every import the export table
+  cannot resolve, in the program's order (host-tested: two of three
+  missing, and none for a program kernel32 serves whole).
+  `task::user::each_missing_import` runs it against kernel32's table with
+  the loader's own rule (an address inside kernel32), and
+  `task::user::each_export` lists that table: the one the loader binds
+  from, so `--list` cannot drift from what a program is given. No second,
+  hand-written list.
+- Two runner-endpoint calls, words only: `window::WIN_EXPORTS` (109) and
+  `window::WIN_MISSING` (110, for the path `RUN_TEXT` staged; nothing
+  runs). **Choice:** 109 and 110, clear of the labels another branch has
+  taken (89, 90). Found on the way: a query left the staged text in place,
+  so the next `RUN_TEXT` added a second path to it ("no such file"); a
+  `RUN_TEXT` after a query now starts new text.
+- `corrode_shell::windows::missing_report` and `exports_report` format
+  them (host-tested): every missing import as `dll!name`, DLLs lower-cased
+  as Windows matches them, grouped, sorted, counted, repeats said once,
+  under "Each one alone refuses it (Verdigris has no stubs)".
+- The terminal: `win PATH` refused for its imports prints that list;
+  `win --why PATH` prints it without running; `win --list` prints all
+  135 functions Verdigris offers. `verdigris/README.md` documents both.
+- `verdigris/c/threads.c` (written for the day there are threads) is now
+  staged at `/programs/c/threads.exe`, as a real program that is refused:
+  4 imports Verdigris does not have.
+- Checked by the new `./corrode winwhy-test` (below) and 410 host tests.
+- **No function was added to kernel32** to make anything load: the
+  refusal list is the product.
+
+## 116. A Windows program's fault says where
+
+- A Windows program that faults is stopped, as before, and nothing else
+  is; no SEH, `.pdata` still ignored. What is new is what it says:
+  - the fault handler keeps the instruction's address, CR2 and the error
+    code with the task (`task::note_fault`) before ending it;
+  - the program's watcher, which already says how it ended, first sends
+    two notes on its output: where, as `null.exe+0x2788` (the program,
+    from its image's base and extent), `kernel32.dll!Name+0x12` (the
+    export of kernel32's whose code it is in), or "outside any module",
+    with the address a page fault was about ("writing 0x0"); and the last
+    import it called if that can be known.
+- "If the loader can know it": it can when the fault is inside kernel32,
+  which runs only when the program calls it, so the function it is in is
+  the import called. Otherwise it cannot: imports are bound straight to
+  kernel32's code, so a call to one passes nothing that could keep count,
+  and the note says exactly that rather than guess.
+- The notes are a new kind of output (`log::NOTE_TEXT`, `log::NOTE`): the
+  terminal and Files show them under the program's lines and do not count
+  them among them (win-test checks "after 1 lines", and still passes).
+- New `verdigris/c/null.c` (writes through a null pointer) and
+  `verdigris/c/illegal.c` (`ud2`), staged in `/programs/c`.
+- New `./corrode winwhy-test`: in `/programs/c`, `win --list` (135
+  functions), `win --why threads.exe` and `win threads.exe` (4 missing
+  imports each time, and it is not started), then `win null.exe` ("fault
+  at null.exe+0x2788, writing 0x0", access violation) and `win
+  illegal.exe` ("fault at illegal.exe+0x2788", illegal instruction)
+  (`build/winwhy.png`). PASS; win-test, pe-test, files-run-test,
+  boot-test PASS beside it.
+- Known gap: a fault inside kernel32 is named by the nearest export below
+  it, which is right for the export's own code and wrong for a private
+  helper laid out after it.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by

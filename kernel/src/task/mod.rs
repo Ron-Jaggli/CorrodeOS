@@ -110,6 +110,10 @@ pub struct Task {
     /// if it is not asleep. A task blocked for any other reason has none, so
     /// only the clock can wake a sleeper and the clock wakes nothing else.
     pub wake_at: Option<u64>,
+    /// Where it faulted, if it ended that way in ring 3: the instruction's
+    /// address, CR2 (the address a page fault was about) and the error
+    /// code. For saying where, after; nothing acts on it.
+    pub fault: Option<(u64, u64, u64)>,
     /// This task's address space, or `None` to run in the kernel's.
     ///
     /// Only user tasks have one. Kernel tasks share the kernel address space
@@ -222,6 +226,7 @@ pub fn init() {
             reply_slot: None,
             awaiting_reply: None,
             wake_at: None,
+            fault: None,
             call_seq: 0,
             // Task 0 runs on the stack Limine gave us, which it neither
             // allocated nor knows the extent of.
@@ -294,6 +299,7 @@ pub fn adopt_as_idle(cpu_index: usize, stack_top: u64) {
             reply_slot: None,
             awaiting_reply: None,
             wake_at: None,
+            fault: None,
             call_seq: 0,
             kernel_stack_top: stack_top,
             user: false,
@@ -517,6 +523,7 @@ fn spawn_inner(
             reply_slot: None,
             awaiting_reply: None,
             wake_at: None,
+            fault: None,
             call_seq: 0,
             kernel_stack_top: stack.top,
             user,
@@ -690,6 +697,18 @@ pub fn stop(id: usize) -> bool {
 /// Nothing the task held is reclaimed -- not its frames, not its stack, not
 /// its capabilities -- and a task blocked on it stays blocked. Those are the
 /// same gaps as everywhere else, met from a new direction.
+/// Say where the current task faulted, before [`finish_current`] ends it.
+pub fn note_fault(rip: u64, cr2: u64, code: u64) {
+    if let Some(me) = current_id() {
+        with_task(me, |task| task.fault = Some((rip, cr2, code)));
+    }
+}
+
+/// Where task `id` faulted, if it did: see [`Task::fault`].
+pub fn fault_of(id: usize) -> Option<(u64, u64, u64)> {
+    x86_64::without_interrupts(|| SCHEDULER.lock().as_ref()?.tasks.get(id)?.fault)
+}
+
 pub fn finish_current(how: Ending) -> Option<(usize, &'static str)> {
     x86_64::without_interrupts(|| {
         let this_cpu = cpu::index();

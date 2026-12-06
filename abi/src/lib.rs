@@ -505,6 +505,18 @@ pub mod window {
     /// `/tmp` is still at version word 0. The answer's word 0 is 1 if it
     /// was, word 1 the version now.
     pub const TMP_COMMIT: u64 = 108;
+    /// On the runner's endpoint: what Verdigris offers, for `win --list`.
+    /// Word 0 is which entry times two, plus the part. Part 0 answers the
+    /// count, the DLL's name (16 bytes) in words 1-2 and the function's
+    /// first 8 bytes in word 3; part 1 the function's bytes 8 to 40 in
+    /// words 0-3.
+    pub const WIN_EXPORTS: u64 = 109;
+    /// On the runner's endpoint: the imports Verdigris does not have of the
+    /// program [`RUN_TEXT`] named (which stays for a `RUN`), in the
+    /// program's order, one at a time as [`WIN_EXPORTS`] answers. Nothing
+    /// runs. A count of `u64::MAX` is a refusal, word 1 its Windows error
+    /// (2, no such file; 193, not a program Verdigris runs).
+    pub const WIN_MISSING: u64 = 110;
     /// Most `/tmp` may be, in bytes (`corrode_shell::tmp::MOST` too).
     pub const TMP_MOST: usize = 64 * 1024;
     /// The calls only the shell endpoint takes.
@@ -576,6 +588,12 @@ pub mod log {
     pub const END_STOPPED: u64 = 2;
     /// It faulted, on the exception vector in word 1, and was stopped.
     pub const END_FAULTED: u64 = 3;
+    /// The kernel, to whoever reads a program's output: a line about the
+    /// program, not from it (where it faulted). Pieces as for [`TEXT`]
+    /// and [`LINE`]: every one but the last is `NOTE_TEXT`, the last
+    /// `NOTE`. Shown, and not counted among its lines.
+    pub const NOTE_TEXT: u64 = 4;
+    pub const NOTE: u64 = 5;
     /// Bytes in one message.
     pub const CAPACITY: usize = 32;
 }
