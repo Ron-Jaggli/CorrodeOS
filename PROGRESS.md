@@ -4393,6 +4393,24 @@ no claim about perceived smoothness.
   it, which is right for the export's own code and wrong for a private
   helper laid out after it.
 
+## 117. Where a person's allowlists are kept: a proposal, waiting
+
+- `verdigris/DESIGN.md` listed this as open (section 4, and PROGRESS 97).
+  The prompt asked for a proposal and a stop, not a choice:
+  `verdigris/DESIGN.md` now has "Proposal: where a person's allowlists
+  are kept" and decision 7 in "Decisions left to the person who owns
+  CorrodeOS".
+- Three options, each with what it needs from persistence and what it
+  costs: (A) a file in the vault, (B) a section of `desktop.conf`, (C) a
+  kernel-held list set from Settings, kept in a record of its own through
+  the store.
+- Recommended: C, because it does not wait for a writable root, its one
+  writer is the window server that already reads the list at `RUN`, and
+  widening a view stays the person's act in Settings or the file dialog,
+  never a file a program could write. Sealing it waits on the same key
+  question as settings in the vault (section 111).
+- Not implemented. Nothing any program sees has changed.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
