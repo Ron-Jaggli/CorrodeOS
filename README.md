@@ -344,10 +344,12 @@ user/            ring 3 programs, each an ELF file loaded as a Limine module
   virtio-gpu/      a display driver: the compositor's frames, on a virtio GPU
   virtio-blk/      the disk: the theme in its first sector, and the vault's sectors for the kernel
   blob-reader/     reads 32 MiB it was handed at boot, and says what was in it
-  nvidia/          NVIDIA stage one: identify the card, read its VBIOS, change nothing
+  nvidia/          NVIDIA stage one: identify the card, read its VBIOS, change nothing;
+                   with no card, a dry run of stage two against a simulated GA104
   user.ld          where a program's segments go
 virtio/          virtqueues and virtio GPU commands, tested against a pretend device
-nv/              NVIDIA chips, VBIOS and firmware files as data, tested on the build host
+nv/              NVIDIA chips, VBIOS and firmware files as data, and the GSP boot as code
+                 run only against a simulated card; tested on the build host
 pci/             PCI configuration space as arithmetic, tested on the build host
 input/           scancodes and mouse packets to key presses and movements
 line/            a prompt's line: cursor, history, Ctrl chords, Tab completion
@@ -1395,6 +1397,53 @@ nvidia     : gsp: GSP-RM image 60 MiB, 4096 bytes of Ampere signatures
 nvidia     : ring 3 parsed every firmware file it was handed     PASS
 ```
 
+#### Stage two: the GSP boot, run only against a simulated card
+
+**Written, never run on the card.** `nv` now holds the rest of the road as
+code: the framebuffer layout (`fb`), `GspFwWprMeta` (`wpr`), the radix3
+tables over the GSP-RM image (`radix3`), falcon reset, DMA load, boot ROM
+parameters and boot (`falcon`), Booter signed for the chip's fuses
+(`booter`), the whole boot from FWSEC-FRTS to the GSP's RISC-V core coming
+up (`boot`), the command and message queues (`msgq`), and the first two
+RPCs, `GSP_SET_SYSTEM_INFO` and `SET_REGISTRY`, as bytes (`rpc`).
+
+It cannot be pointed at a card by mistake, and that is a matter of types.
+Register access is two traits: `BarRead`, and `BarWrite` on top of it.
+Every sequence that changes a register takes a `BarWrite`; the real BAR0
+mapping in `user/nvidia` implements `BarRead` alone, so handing it to one
+is a compile error (a `compile_fail` doctest shows it). The only `BarWrite`
+in the tree is the simulator's (`nv::sim`), and a host test reads every
+Rust file in the workspace to keep it so. The driver's capabilities are
+still READ alone.
+
+The simulator is a register file with a GA104's identity, falcons modelled
+just far enough to be driven, and a clock for deadlines. The card's side of
+the boot -- WPR2 appearing after FWSEC, the RISC-V core coming up after
+Booter -- is scripted, not emulated. So a pass shows the steps happen in
+the order and with the values our reading of Nova and OpenRM gives, and
+nothing about what a card does with them. Layouts are checked against
+OpenRM's headers themselves: a test-only reader lays out the C structs from
+`ref-ogkm/` when it is checked out (ignored, like `firmware/`).
+
+On the build host, with the real `570.144` files, the boot reaches its last
+step in 3877 register accesses -- 3115 reads, 762 writes, every write in the
+GSP's or SEC2's falcon registers -- and writes the transcript to
+`build/nvidia-dry-run.log`. In QEMU there is no card, so the driver runs the
+same boot in ring 3 against the simulator (`./corrode nvidia-test`):
+
+```
+nvidia     : dry run: 3115 reads, 762 writes (0 outside the falcons), last step done
+nvidia     : ring 3 booted a simulated GA104, end to end         PASS
+```
+
+Where Nova and OpenRM disagree it is written down where it matters; the
+two that would bite: Nova v6.19 wraps its command-queue write pointer with a
+mask (0x3f) where OpenRM wraps modulo 63 pages -- this follows OpenRM -- and
+the two fill the registry table's `size` and a DWORD entry's `length`
+differently -- this follows OpenRM, and no card has said which it minds.
+What arming a write stage would take, and what could go wrong (DMA with no
+IOMMU first), is a design note in PROGRESS.md, with no code behind it.
+
 #### Where the protocol came from
 
 No code is copied. Layouts were read from Nova (`drivers/gpu/nova-core`,
@@ -1412,8 +1461,9 @@ exactly as Nova has it, because getting it "right" would be guessing.
 Known gaps: everything that touches a card is untested, which is most of
 what matters. The VBIOS is read only through the PROM window; the fallbacks
 other drivers have (PRAMIN, ACPI, the ROM BAR) are not written. FWSEC
-version 2 descriptors (Turing) are not handled. Nothing beyond reading has
-been started on the card side.
+version 2 descriptors (Turing) are not handled. Beyond reading, the boot is
+written (stage two, above) but has run only against the simulator: no
+register of a card has ever been written.
 
 ### Text
 
