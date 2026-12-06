@@ -4662,3 +4662,35 @@ Done so far (each its own commit; ran `./corrode test` and `iso` each time):
 
 Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
 see the Audit in the numbered section when written.
+
+## QoL loop state
+
+The five prompts in `docs/prompts/qol-*.md`, done on branch `qol` in a
+worktree of its own (`../CorrodeOS-qol`, cut from `motion` at 5ab9b9a),
+because other agents were building and editing in the main checkout.
+Started 2026-11-29; resumed 2026-12-05 as a self-paced loop.
+
+1. [x] qol-5, the dev loop: `test-quick`, `test-all -j N`, failures show
+   their serial tail and screenshots; housekeeping; MCP (section 103)
+2. [x] qol-2, desktop: Alt+, without the dock (104), "Terminal 2" (105),
+   the window list (106), the RTC at a fixed date (107)
+3. [x] qol-1: terminal path completion (108), the clipboard (109), `/tmp`
+   (110). [ ] settings sealed in the vault: **waiting for a decision**
+   (111)
+4. [x] qol-3: frames come back, proved (112), calls with a deadline (113),
+   the clock check under load (114)
+5. [x] qol-4: `win --why`/`--list` and refusals that list every missing
+   import (115), faults that say where (116). [ ] where allowlists are
+   kept: **proposed, waiting for a decision** (117, verdigris/DESIGN.md)
+6. [x] Found by the final run and fixed: a new window could reach the
+   painter before its surface capability existed (118)
+7. [ ] The full suite on both GPUs after 118 (below, when it ends)
+
+Runs recorded (`./corrode test-all`, 61 tests):
+- before 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
+  rekey-test), 2 RAN; `GPU=virtio`, one at a time: 55 PASS, 4 FAIL
+  (churn, surfaces, nodock -- section 118 -- and rekey), 2 RAN.
+- after 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
+  rekey-test), 2 RAN.
+- vault-test and rekey-test fail on HEAD (5ab9b9a) too: the lock screen
+  is not up yet when the test types its wrong passcode (section 103).
