@@ -24,6 +24,7 @@ mod switcher;
 #[cfg(feature = "efi-log")]
 mod efi_log;
 mod frames;
+mod gpu3d;
 mod store;
 mod net;
 mod input;
@@ -2681,7 +2682,13 @@ fn start_desktop() {
     if let Some(id) = server {
         WINDOW_SERVER.store(id, Ordering::Release);
     }
+    if let Some(id) = grants_task {
+        grants::set_task(id);
+    }
     start_all(&[server, shell, runner, launcher_task, grants_task]);
+    // A network card, if QEMU was given one: after the grants service, which
+    // is handed the way to it.
+    net::start(grants_task);
     grants::checks(GRANTS_ENDPOINT);
 }
 
@@ -2700,9 +2707,6 @@ const PROOF_NS: u64 = 60_000_000_000;
 
 /// `window::PASSCODE_CHECK` and `PASSCODE_SET`: Settings changes the
 /// vault's passcode, proving the old one first. Only Settings may: anyone
-    // A network card, if QEMU was given one: after the grants service, which
-    // is handed the way to it.
-    net::start(grants_task);
 /// else could guess, or use up the lock screen's tries.
 fn change_passcode(from: usize, label: u64, words: [u64; 4]) -> [u64; 4] {
     use corrode_abi::window;
@@ -4252,7 +4256,14 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
         && cap::grant(driver, GPU_QUEUE, gpu::QUEUE, Rights::READ_WRITE).is_ok()
         && cap::grant(driver, GPU_SCREEN, gpu::SCREEN, Rights::READ_WRITE).is_ok()
         && cap::grant(driver, GPU_SHARED, gpu::SHARED, Rights::READ).is_ok()
-        && cap::grant(driver, GPU_ATLAS, gpu::ATLAS, Rights::READ_WRITE).is_ok();
+        && cap::grant(driver, GPU_ATLAS, gpu::ATLAS, Rights::READ_WRITE).is_ok()
+        && cap::issue_to(
+            driver,
+            gpu::POOL,
+            cap::Object::Pool(AtomicU64::new(gpu::POOL_PAGES)),
+            Rights::READ_WRITE,
+        )
+        .is_ok();
     if let Some(scratch) = scratch {
         let minted = cap::mint(0, GPU_SCRATCH, cap::Object::Memory(memory::hold(scratch)), Rights::ALL);
         let given = minted.and_then(|_| cap::grant(driver, GPU_SCRATCH, gpu::SCRATCH, Rights::READ_WRITE));
@@ -4275,7 +4286,7 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
             bars += 1;
         }
     }
-    let expected = 7 + bars + line.map_or(0, |_| 1) + scratch.map_or(0, |_| 1);
+    let expected = 8 + bars + line.map_or(0, |_| 1) + scratch.map_or(0, |_| 1);
     gpu_check(
         "the driver holds its device, its memory, and nothing else",
         granted && cap::slots_used(driver) == Some(expected),
@@ -4291,6 +4302,7 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
             );
             gpu_check("the driver set the device up and reported a mode", true);
             *GPU.lock() = Some(Gpu { screen, line });
+            gpu3d::start(GPU_ENDPOINT, grants::task_id());
             Some(renderer)
         }
         Err(error) => {

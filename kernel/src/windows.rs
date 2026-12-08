@@ -315,6 +315,11 @@ pub fn shape(index: usize) -> Option<(usize, u32, u32, bool)> {
     })
 }
 
+/// The surface backing window `index`, if it exists.
+pub fn surface_of(index: usize) -> Option<usize> {
+    shape(index).map(|(surface, ..)| surface)
+}
+
 /// What a window's title bar says.
 pub fn title(index: usize) -> alloc::string::String {
     let title = without_interrupts(|| TABLE.lock().get(index).map(|window| window.title));

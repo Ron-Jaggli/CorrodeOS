@@ -32,13 +32,26 @@ const ENDPOINT: cap::CapPtr = 0;
 const REPLY: cap::CapPtr = 1;
 
 /// The slots a grant fills in the caller, in the order `app` names them.
-const SLOTS: [usize; 5] = [
+const SLOTS: [usize; 6] = [
     app::GRANTED_TASKS,
     app::GRANTED_PCI,
     app::GRANTED_LOG,
     app::GRANTED_STOP,
     app::GRANTED_NET,
+    app::GRANTED_GPU3D,
 ];
+
+static GRANTS_TASK: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+pub fn set_task(id: usize) {
+    GRANTS_TASK.store(id, Ordering::Release);
+}
+
+pub fn task_id() -> Option<usize> {
+    let id = GRANTS_TASK.load(Ordering::Acquire);
+    (id != usize::MAX).then_some(id)
+}
 
 /// What a number asked for is: the slot it goes in, what goes there, with
 /// what rights, and what the person is shown.
@@ -103,6 +116,17 @@ fn lookup(what: u64, target: u64) -> Result<Asked, u64> {
                 source: Source::Held(crate::net::GRANTS_SLOT),
                 rights: Rights::WRITE,
                 what: String::from("use the network: look up names, ping, and fetch web pages"),
+            }
+        }
+        grants::GPU3D => {
+            if !crate::gpu3d::running() {
+                return Err(grants::NO_GPU3D);
+            }
+            Asked {
+                slot: app::GRANTED_GPU3D,
+                source: Source::Held(crate::gpu3d::GRANTS_SLOT),
+                rights: Rights::WRITE,
+                what: String::from("use 3D GPU acceleration"),
             }
         }
         _ => return Err(grants::UNKNOWN),

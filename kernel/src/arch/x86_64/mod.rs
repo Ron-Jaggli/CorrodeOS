@@ -117,6 +117,11 @@ pub fn halt_forever() -> ! {
 const IA32_EFER: u32 = 0xc000_0080;
 const EFER_NXE: u64 = 1 << 11;
 const CR0_WP: u64 = 1 << 16;
+/// `IA32_PAT`: PA0=WB(6), PA1=WC(1), PA2=UC-(7), PA3=UC(0), repeated in PA4..7.
+/// Leaves WB (0), UC- (PTE PCD), and UC (PTE PCD|PWT) identical to reset
+/// while making PA1 (PTE PWT alone) Write-Combining for prefetchable BARs.
+const IA32_PAT: u32 = 0x277;
+const PAT_WC_VALUE: u64 = 0x0007_0106_0007_0106;
 
 /// # Safety
 /// `msr` must be a model-specific register that exists on this CPU.
@@ -186,6 +191,7 @@ pub unsafe fn enable_memory_protections() {
     unsafe {
         let efer = read_msr(IA32_EFER);
         write_msr(IA32_EFER, efer | EFER_NXE);
+        write_msr(IA32_PAT, PAT_WC_VALUE);
     }
 
     // SAFETY: setting CR0.WP only tightens access checks for ring 0 writes.

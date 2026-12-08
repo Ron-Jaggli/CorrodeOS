@@ -4171,3 +4171,47 @@ Done so far (each its own commit; ran `./corrode test` and `iso` each time):
 
 Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
 see the Audit in the numbered section when written.
+
+## 140. Hardware 3D GPU acceleration via VirtIO-GPU Venus behind `abi::gpu3d`
+
+Driver-agnostic 3D acceleration over IPC + shared memory, verified end to end
+on the host discrete GPU through QEMU's unprivileged VirtIO-GPU Venus device
+(`virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M`):
+
+- **`abi::gpu3d` & `corrode-gpu3d`** (`abi/src/lib.rs`, `gpu3d/src/lib.rs`,
+  `docs/GPU3D_ABI.md`): Capability-based 3D IPC contract (`QUERY_CAPS`,
+  `OPEN_CTX`, `CLOSE_CTX`, `SUBMIT_3D`, `WAIT_FENCE`, `PRESENT_SURFACE`) and
+  `no_std` command-stream wire codec + SPIR-V validation (`create_buffer`,
+  `create_image`, `create_shader`, compute and graphics pipelines, descriptor
+  sets, draw, dispatch, copy, barriers, two-frames-in-flight sync).
+- **PCI BAR decode-pause & `hostmem` Write-Combining** (`pci/src/lib.rs`,
+  `pci/src/tests.rs`, `kernel/src/arch/x86_64/mod.rs`, `kernel/src/mm/paging.rs`,
+  `kernel/src/pci.rs`, `kernel/src/device.rs`): `corrode_pci::read_bars` now
+  clears `COMMAND_IO | COMMAND_MEMORY` with 16-bit writes while sizing BARs so
+  64-bit BAR probing never relocates an active KVM `hostmem` region to
+  `0xffffffff_e0000000` (`KVM_SET_USER_MEMORY_REGION` EINVAL); `IA32_PAT` PA1=WC
+  plus 2 MiB + `WRITE_COMBINING` (`NO_EXECUTE`) mappings cover prefetchable BARs
+  while keeping MSI-X table pages unmapped.
+- **VirtIO-GPU 3D/Venus & `corrode-venus`** (`virtio/src/{pci,gpu}.rs`,
+  `venus/src/{cs,vk,transport,spirv,commands,lib}.rs`, `user/virtio-gpu/src/{main,venus}.rs`):
+  64-bit `SHM_CFG` + `RESOURCE_CREATE_BLOB` / `RESOURCE_MAP_BLOB` + `CAPSET`
+  and `CTX` protocol support, plus a `no_std` Vulkan-over-Venus ring encoder and
+  shared-device server in ring 3 serving up to 8 isolated client contexts while
+  leaving 2D `GPU=virtio` mode unchanged when 3D features are absent.
+- **Kernel `gpu3d` broker, ring-3 test & host runner** (`kernel/src/{gpu3d,grants,windows,main}.rs`,
+  `user/rt/src/lib.rs`, `user/gpu3d-test/src/{main,shaders}.rs`, `scripts/run-venus.sh`):
+  Per-client handle broker enforcing context ownership and `Surface` `GRANT`
+  stripping, ring-3 `gpu3d-test` exercising SPIR-V graphics triangle, compute
+  shader, buffer copy, 2-frames-in-flight fences, and surface presentation, plus
+  kernel pixel verification.
+
+Observed verification on branch `gpu3d`:
+- `./corrode test`: all workspace unit test crates passed (`corrode_pci` 20,
+  `corrode_gpu3d` 3, `corrode_venus` 8, `corrode_virtio` 19, doc-tests 2, 0 failed).
+- `./corrode boot-test BOOT_TIMEOUT=20` (`GPU=std`): 204 `PASS`, 0 `FAIL`, `desktop : up`.
+- `./corrode boot-test GPU=virtio BOOT_TIMEOUT=20` (`GPU=virtio` 2D): 211 `PASS`,
+  0 `FAIL`, `gpu3d : driver reports no 3D acceleration (2D mode)`, `desktop : up`.
+- `./scripts/run-venus.sh test` (host QEMU `-M q35 -vga none -device virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M -display egl-headless`):
+  `run-venus: ALL CHECKS PASSED` (216 `PASS`, 0 `FAIL`, zero QEMU/virglrenderer errors);
+  logged `virtio-gpu : venus : NVIDIA GeForce RTX 3060 Ti (10de:2489), 8192 MiB VRAM, Vulkan 1.4 (SHM 256 MiB)`
+  and `gpu3d      : ring-3 SPIR-V triangle rendered and presented onto surfacePASS`.

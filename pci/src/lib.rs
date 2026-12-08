@@ -271,12 +271,24 @@ impl Bar {
 /// original value is put back straight away, and the whole exchange is the
 /// one place this crate writes to a device it is only looking at.
 ///
-/// Decoding is left on while this happens, as every other system leaves it:
-/// turning it off would silence a device the firmware may be using for its
-/// console. The window in which the BAR holds nonsense is two writes long.
+/// Clears `COMMAND_IO | COMMAND_MEMORY` while sizing BARs and restores
+/// `COMMAND` before returning (PCI Local Bus Spec §6.2.5.1), so probing a
+/// 64-bit BAR never momentarily relocates an active region to `0xffffffff_xxxxxxxx`
+/// (which aborts KVM `KVM_SET_USER_MEMORY_REGION` on VirtIO-GPU `hostmem`).
+/// Uses 16-bit `COMMAND` accesses so write-1-to-clear `STATUS` is untouched.
 pub fn read_bars(config: &impl ConfigSpace, header: &Header) -> [Bar; 6] {
     let mut bars = [Bar::None; 6];
     let count = header.bar_count();
+    if count == 0 {
+        return bars;
+    }
+    let decode = COMMAND_IO | COMMAND_MEMORY;
+    let saved_command = config.read16(COMMAND);
+    let toggled = saved_command & decode != 0;
+    if toggled {
+        config.write16(COMMAND, saved_command & !decode);
+    }
+
     let mut index = 0;
     while index < count {
         let offset = BAR0 + 4 * index as u16;
@@ -327,6 +339,9 @@ pub fn read_bars(config: &impl ConfigSpace, header: &Header) -> [Bar; 6] {
             };
         }
         index += if wide { 2 } else { 1 };
+    }
+    if toggled {
+        config.write16(COMMAND, saved_command);
     }
     bars
 }

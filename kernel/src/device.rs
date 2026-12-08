@@ -26,6 +26,7 @@ use crate::pci;
 use crate::task;
 
 const PAGE: u64 = 4096;
+const PAGE_2M: u64 = 2 * 1024 * 1024;
 
 /// Where device memory is mapped in a task: a terabyte up, far above its
 /// code, its stack and any surface.
@@ -53,8 +54,9 @@ pub struct Mapped {
 /// Map the device memory in `slot` into the calling task. Requires READ; the
 /// mapping is writable only if the capability also carries WRITE.
 ///
-/// Uncached and never executable. A register read has to reach the device
-/// every time, and a device is not somewhere to run code from.
+/// Register BARs are uncached (`PCD|PWT`); prefetchable shared-memory BARs (such
+/// as VirtIO-GPU `hostmem`) use Write-Combining (`PAT` PA1), mapped with 2 MiB
+/// pages where aligned and clear of MSI-X table pages, never executable.
 pub fn map(slot: CapPtr) -> Result<Mapped, CapError> {
     let (index, rights) = cap::device_memory_of(slot, Rights::READ)?;
     let region = pci::region(index).ok_or(CapError::Stale)?;
@@ -65,7 +67,12 @@ pub fn map(slot: CapPtr) -> Result<Mapped, CapError> {
     // A kernel task has no lower half to put it in.
     let mut space = task::space_of(current).ok_or(CapError::NoSpace)?;
 
-    let mut flags = paging::USER | paging::NO_EXECUTE | paging::NO_CACHE | paging::WRITE_THROUGH;
+    let cache = if region.prefetchable {
+        paging::WRITE_COMBINING
+    } else {
+        paging::NO_CACHE | paging::WRITE_THROUGH
+    };
+    let mut flags = paging::USER | paging::NO_EXECUTE | cache;
     if rights.contains(Rights::WRITE) {
         flags |= paging::WRITABLE;
     }
@@ -76,22 +83,35 @@ pub fn map(slot: CapPtr) -> Result<Mapped, CapError> {
         .map(|(offset, len)| (offset / PAGE * PAGE, (offset + len).div_ceil(PAGE) * PAGE));
 
     let address = user_address(index);
-    // A BAR smaller than a page still occupies one: the device decodes its
-    // few bytes and the rest of the page is whatever is next to it on the
-    // bus, which is why the firmware aligns small BARs to a page of their own.
-    let pages = region.len.div_ceil(PAGE);
-    for page in 0..pages {
-        let offset = page * PAGE;
-        if held.is_some_and(|(start, end)| offset >= start && offset < end) {
+    let total = region.len.div_ceil(PAGE) * PAGE;
+    let mut offset = 0u64;
+    while offset < total {
+        let va = address + offset;
+        let pa = region.physical + offset;
+        let overlaps_held = |start: u64, end: u64| {
+            held.is_some_and(|(h_start, h_end)| start < h_end && h_start < end)
+        };
+        if va.is_multiple_of(PAGE_2M)
+            && pa.is_multiple_of(PAGE_2M)
+            && offset + PAGE_2M <= region.len
+            && !overlaps_held(offset, offset + PAGE_2M)
+        {
+            if !space.map_2m(va, pa, flags) {
+                return Err(CapError::NoSpace);
+            }
+            x86_64::flush_page(va);
+            offset += PAGE_2M;
             continue;
         }
-        let va = address + offset;
-        if !space.map_4k(va, region.physical + offset, flags) {
-            return Err(CapError::NoSpace);
+        if !overlaps_held(offset, offset + PAGE) {
+            if !space.map_4k(va, pa, flags) {
+                return Err(CapError::NoSpace);
+            }
+            // The entry may have been there already with other permissions. This
+            // space is installed on this CPU and no other, so one flush is all.
+            x86_64::flush_page(va);
         }
-        // The entry may have been there already with other permissions. This
-        // space is installed on this CPU and no other, so one flush is all.
-        x86_64::flush_page(va);
+        offset += PAGE;
     }
 
     Ok(Mapped {

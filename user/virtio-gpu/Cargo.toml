@@ -12,6 +12,8 @@ bench = false
 
 [dependencies]
 corrode-rt = { path = "../rt" }
+corrode-gpu3d = { path = "../../gpu3d" }
 corrode-render = { path = "../../render" }
 corrode-theme = { path = "../../theme" }
+corrode-venus = { path = "../../venus" }
 corrode-virtio = { path = "../../virtio" }

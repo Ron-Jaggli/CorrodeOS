@@ -187,6 +187,8 @@ pub struct Region {
     pub bar: u8,
     pub physical: u64,
     pub len: u64,
+    /// Whether PCI marks this memory BAR prefetchable (safe for PAT WC).
+    pub prefetchable: bool,
     /// Bytes of it the kernel keeps for itself, as `(offset, len)`: the
     /// MSI-X table, when it is behind this BAR. A driver that could write
     /// that could aim an interrupt anywhere.
@@ -375,6 +377,7 @@ pub fn init(mcfg: Option<&[u8]>) -> Option<Summary> {
             let Some((physical, len)) = decoded.memory() else {
                 continue;
             };
+            let prefetchable = matches!(decoded, Bar::Memory { prefetchable: true, .. });
             let reserved = device
                 .msix
                 .filter(|msix| msix.table_bar as usize == bar)
@@ -384,6 +387,7 @@ pub fn init(mcfg: Option<&[u8]>) -> Option<Summary> {
                 bar: bar as u8,
                 physical,
                 len,
+                prefetchable,
                 reserved,
             });
         }
