@@ -2104,6 +2104,9 @@ const SERVICE_SPARE_SLOT: cap::CapPtr = 2;
 const SERVICE_LOG_SLOT: cap::CapPtr = 5;
 const SERVICE_VIEW_SLOT: cap::CapPtr = 6;
 const SERVICE_PAGE_SLOT: cap::CapPtr = 7;
+/// The runner's, as well: the window server, send-only, to hand a Windows
+/// program that uses GUI or 3D windows.
+const SERVICE_WINDOWS_SLOT: cap::CapPtr = 8;
 /// The launcher also holds what it gives the programs it starts.
 const LAUNCHER_WINDOWS_SLOT: cap::CapPtr = 3;
 const LAUNCHER_LOG_SLOT: cap::CapPtr = 4;
@@ -2192,7 +2195,19 @@ fn serve(serves: Serves) {
         // its next frame.
         // A notification, filed under the sender's window title.
         if received.message.label == window::GROW {
-            let size = |word: u64| word.min(u32::MAX as u64) as u32;
+            if received.message.label == window::DESTROY {
+            let done = windows::close(received.from, words[0] as usize);
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: window::DESTROY,
+                    words: [done as u64, 0, 0, 0],
+                },
+                None,
+            );
+            continue;
+        }
+        let size = |word: u64| word.min(u32::MAX as u64) as u32;
             let queued = windows::grow(received.from, size(words[0]), size(words[1]));
             let _ = ipc::reply(
                 SERVICE_REPLY_SLOT,
@@ -2276,6 +2291,8 @@ fn serve(serves: Serves) {
             let text = run_text.take().filter(|(from, _)| *from == received.from).map(|(_, text)| text);
             let (answer, transfer) = verdigris::run_windows(received.from, text.as_deref().unwrap_or(""));
             let _ = ipc::reply(SERVICE_REPLY_SLOT, ipc::Message { label: window::RUN, words: answer }, transfer);
+            // The window server's endpoint stays: it is the runner's own, to
+            // hand on again.
             for slot in [SERVICE_SPARE_SLOT, SERVICE_VIEW_SLOT, SERVICE_PAGE_SLOT] {
                 let _ = cap::delete(slot);
             }
@@ -2386,6 +2403,18 @@ fn serve(serves: Serves) {
             );
             continue;
         }
+        if received.message.label == window::DESTROY {
+            let done = windows::close(received.from, words[0] as usize);
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: window::DESTROY,
+                    words: [done as u64, 0, 0, 0],
+                },
+                None,
+            );
+            continue;
+        }
         let size = |word: u64| word.min(u32::MAX as u64) as u32;
         let opened = (received.message.label == window::OPEN)
             .then(|| {
@@ -2413,6 +2442,7 @@ fn serve(serves: Serves) {
         let Some((surface, width, height, _)) = windows::shape(index) else {
             continue;
         };
+        let screen = windows::screen();
         let issued = cap::issue_to(
             0,
             WINDOW_SURFACES + surface,
@@ -2428,7 +2458,12 @@ fn serve(serves: Serves) {
             .is_ok();
         let answer = ipc::Message {
             label: window::OPENED,
-            words: [width as u64, height as u64, 0, 0],
+            words: [
+                width as u64,
+                height as u64,
+                index as u64,
+                ((screen.0 as u64) << 32) | screen.1 as u64,
+            ],
         };
         // Handed over without GRANT: a window is its program's to draw in,
         // not to give away.
@@ -2659,6 +2694,7 @@ fn start_desktop() {
         cap::grant(id, RUNNER_ENDPOINT, SERVICE_ENDPOINT_SLOT, Rights::READ).is_ok()
             // For the views of the programs it runs (`window::RUN`).
             && cap::grant(id, LOG_ENDPOINT, SERVICE_LOG_SLOT, Rights::WRITE_GRANT).is_ok()
+            && cap::grant(id, WINDOWS_ENDPOINT, SERVICE_WINDOWS_SLOT, Rights::WRITE_GRANT).is_ok()
     }) && launcher_task.is_some_and(|id| {
         cap::grant(id, LAUNCHER_ENDPOINT, SERVICE_ENDPOINT_SLOT, Rights::READ).is_ok()
             && cap::grant(id, WINDOWS_ENDPOINT, LAUNCHER_WINDOWS_SLOT, Rights::ALL).is_ok()

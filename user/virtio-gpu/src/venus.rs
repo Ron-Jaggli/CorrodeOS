@@ -911,30 +911,34 @@ impl VenusServer {
         let pool_sizes = [
             DescriptorPoolSize {
                 descriptor_type: vk::descriptor_type::UNIFORM_BUFFER,
-                count: 64,
+                count: 512,
             },
             DescriptorPoolSize {
                 descriptor_type: vk::descriptor_type::STORAGE_BUFFER,
-                count: 64,
+                count: 512,
             },
             DescriptorPoolSize {
                 descriptor_type: vk::descriptor_type::SAMPLED_IMAGE,
-                count: 64,
+                count: 512,
             },
             DescriptorPoolSize {
                 descriptor_type: vk::descriptor_type::COMBINED_IMAGE_SAMPLER,
-                count: 64,
+                count: 512,
             },
             DescriptorPoolSize {
                 descriptor_type: vk::descriptor_type::SAMPLER,
-                count: 16,
+                count: 256,
+            },
+            DescriptorPoolSize {
+                descriptor_type: vk::descriptor_type::STORAGE_IMAGE,
+                count: 64,
             },
         ];
         commands::encode_create_descriptor_pool(
             &mut enc,
             self.vk_device,
             vk::pool_flags::DESCRIPTOR_POOL_FREE_DESCRIPTOR_SET,
-            64,
+            512,
             &pool_sizes,
             dp0,
             false,
@@ -943,7 +947,7 @@ impl VenusServer {
             &mut enc,
             self.vk_device,
             vk::pool_flags::DESCRIPTOR_POOL_FREE_DESCRIPTOR_SET,
-            64,
+            512,
             &pool_sizes,
             dp1,
             true,
@@ -1872,7 +1876,12 @@ impl VenusServer {
                     );
                 }
 
-                Command::Clear { tex_id, color, .. } => {
+                Command::Clear {
+                    tex_id,
+                    color,
+                    depth,
+                    clear_flags,
+                } => {
                     let mut tex = ctx.textures.get(tex_id).ok_or((gpu3d::status::BAD_RESOURCE, idx, 45))?.clone();
                     Self::transition_image(
                         &mut rec,
@@ -1883,13 +1892,26 @@ impl VenusServer {
                         vk::access::TRANSFER_WRITE,
                     );
                     ctx.textures.insert(*tex_id, tex.clone());
-                    commands::encode_cmd_clear_color_image(
-                        &mut rec,
-                        cmd_buf,
-                        tex.vk_img,
-                        vk::image_layout::TRANSFER_DST_OPTIMAL,
-                        *color,
-                    );
+                    if tex.format == Format::D32Sfloat
+                        || (*clear_flags & corrode_gpu3d::clear_flags::DEPTH) != 0
+                    {
+                        commands::encode_cmd_clear_depth_stencil_image(
+                            &mut rec,
+                            cmd_buf,
+                            tex.vk_img,
+                            vk::image_layout::TRANSFER_DST_OPTIMAL,
+                            *depth,
+                            0,
+                        );
+                    } else {
+                        commands::encode_cmd_clear_color_image(
+                            &mut rec,
+                            cmd_buf,
+                            tex.vk_img,
+                            vk::image_layout::TRANSFER_DST_OPTIMAL,
+                            *color,
+                        );
+                    }
                 }
 
                 Command::Draw {
@@ -2087,6 +2109,20 @@ impl VenusServer {
                         })
                         .map_err(|_| (gpu3d::status::DEVICE_LOST, idx, 56))?;
                     ctx.frames[fidx].transient_fbs.push(fb_id);
+
+                    for tb in sampled_textures {
+                        if let Some(mut st) = ctx.textures.get(&tb.tex_id).cloned() {
+                            Self::transition_image(
+                                &mut rec,
+                                cmd_buf,
+                                &mut st,
+                                vk::image_layout::SHADER_READ_ONLY_OPTIMAL,
+                                vk::pipeline_stage::FRAGMENT_SHADER,
+                                vk::access::SHADER_READ,
+                            );
+                            ctx.textures.insert(tb.tex_id, st);
+                        }
+                    }
 
                     commands::encode_cmd_begin_render_pass(
                         &mut rec,

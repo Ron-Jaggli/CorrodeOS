@@ -1564,6 +1564,26 @@ pub fn encode_cmd_clear_color_image(
     enc.write_u32_array(&[vk::aspect::COLOR, 0, 1, 0, 1]);
 }
 
+pub fn encode_cmd_clear_depth_stencil_image(
+    enc: &mut CsEncoder,
+    cmd_buf: u64,
+    image: u64,
+    layout: i32,
+    depth: f32,
+    stencil: u32,
+) {
+    enc.begin_cmd(cmd::CMD_CLEAR_DEPTH_STENCIL_IMAGE, 0);
+    enc.write_handle(cmd_buf);
+    enc.write_handle(image);
+    enc.write_i32(layout);
+    enc.write_simple_pointer(true); // pDepthStencil
+    enc.write_f32(depth);
+    enc.write_u32(stencil);
+    enc.write_u32(1); // rangeCount
+    enc.write_array_size(1);
+    enc.write_u32_array(&[vk::aspect::DEPTH, 0, 1, 0, 1]);
+}
+
 pub fn encode_cmd_begin_render_pass(
     enc: &mut CsEncoder,
     cmd_buf: u64,

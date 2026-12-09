@@ -32,6 +32,12 @@ pub fn running() -> bool {
     RUNNING.load(Ordering::Acquire)
 }
 
+/// Grant a send-only handle to the 3D broker (`Rights::WRITE`, without `GRANT`)
+/// into `slot` of `task` when 3D hardware acceleration is active.
+pub fn grant_to(task: usize, slot: cap::CapPtr) -> bool {
+    running() && cap::grant(task, GPU3D_ENDPOINT, slot, Rights::WRITE).is_ok()
+}
+
 fn call_driver(driver_endpoint: cap::CapPtr, label: u64, words: [u64; 4]) -> Option<[u64; 4]> {
     let ans = ipc::call(driver_endpoint, ipc::Message { label, words }, None, None).ok()?;
     Some(ans.message.words)

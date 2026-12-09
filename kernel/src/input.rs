@@ -929,6 +929,9 @@ pub struct Desk {
     desktop_shown: Vec<usize>,
     /// Where a popover was last told the pointer is, so it is told once.
     hovered_at: Option<(usize, i32, i32)>,
+    /// Where, and with what buttons, a window that asked was last told the
+    /// pointer was: so only a change is told.
+    moved_at: Option<(usize, i32, i32, u8)>,
     /// Windows placed so far, for staggering the next one.
     placed: i32,
     /// The surfaces of windows that have gone, for the painter to retire.
@@ -1047,6 +1050,7 @@ impl Desk {
             bar_click: None,
             desktop_shown: Vec::new(),
             hovered_at: None,
+            moved_at: None,
             placed: 0,
             closed: Vec::new(),
             fading: Vec::new(),
@@ -3291,6 +3295,35 @@ impl Desk {
         self.hovered_at = over;
     }
 
+    /// Tell a window that asked (`window::POINTER`) where the pointer is
+    /// over it. Only when it changed: a pointer at rest wakes nobody.
+    fn motion<const N: usize>(&mut self, scene: &Scene<N>, buttons: u8) {
+        let over = match self.under(scene) {
+            Ok((index, Part::Body))
+                if crate::windows::wants_motion(self.windows[index].window) =>
+            {
+                let managed = &self.windows[index];
+                Some((
+                    managed.window,
+                    self.at.0 - managed.at.0,
+                    self.at.1 - managed.at.1 - managed.bar() as i32,
+                    buttons,
+                ))
+            }
+            _ => None,
+        };
+        if over == self.moved_at {
+            return;
+        }
+        if let Some((window, x, y, buttons)) = over {
+            crate::windows::push_motion(
+                window,
+                [x as i64 as u64, y as i64 as u64, buttons as u64, 0],
+            );
+        }
+        self.moved_at = over;
+    }
+
     /// Tell the dock which icon, if any, the pointer is over.
     fn dock_hover<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64) {
         // The dock is out of sight under a cover; whatever the pointer is
@@ -3490,6 +3523,7 @@ impl Desk {
         self.hover(scene);
         self.dock_hover(scene, now);
         self.hover_popover(scene);
+        self.motion(scene, buttons);
 
         let pressed = buttons & !self.buttons;
         let released = self.buttons & !buttons;

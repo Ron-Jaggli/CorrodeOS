@@ -632,6 +632,19 @@ pub unsafe extern "win64" fn release_semaphore(handle: isize, units: i32, previo
 }
 
 pub extern "win64" fn wait_for_single_object(handle: isize, timeout: u32) -> u32 {
+    if let Some(Some(ev)) = event(handle) {
+        if ev.signaled {
+            if !ev.manual_reset {
+                ev.signaled = false;
+            }
+            return WAIT_OBJECT_0;
+        }
+        sleep(timeout);
+        if timeout == INFINITE {
+            unreachable!()
+        }
+        return WAIT_TIMEOUT;
+    }
     let Some(Some(semaphore)) = semaphore(handle) else {
         return fail(ERROR_INVALID_HANDLE, WAIT_FAILED);
     };
@@ -649,5 +662,74 @@ pub extern "win64" fn wait_for_single_object(handle: isize, timeout: u32) -> u32
 /// `CloseHandle` for a semaphore: `None` if `handle` is not one.
 pub fn close_semaphore(handle: isize) -> Option<i32> {
     let entry = semaphore(handle)?;
+    Some(if entry.take().is_some() { 1 } else { fail(ERROR_INVALID_HANDLE, 0) })
+}
+
+// ---------------------------------------------------------------- events
+
+#[derive(Clone, Copy)]
+struct Event {
+    signaled: bool,
+    manual_reset: bool,
+}
+
+const EVENTS: usize = 64;
+const EVENT_HANDLES: isize = 0x400;
+static EVENT_TABLE: One<[Option<Event>; EVENTS]> = One::new([None; EVENTS]);
+
+fn event(handle: isize) -> Option<&'static mut Option<Event>> {
+    let slot = usize::try_from(handle.checked_sub(EVENT_HANDLES)?).ok()?;
+    // SAFETY: one thread; no other reference is alive.
+    unsafe { EVENT_TABLE.get() }.get_mut(slot)
+}
+
+pub extern "win64" fn create_event_w(
+    _attributes: usize,
+    manual_reset: i32,
+    initial_state: i32,
+    _name: *const u16,
+) -> isize {
+    // SAFETY: one thread; no other reference is alive.
+    let table = unsafe { EVENT_TABLE.get() };
+    match table.iter().position(Option::is_none) {
+        Some(slot) => {
+            table[slot] = Some(Event {
+                signaled: initial_state != 0,
+                manual_reset: manual_reset != 0,
+            });
+            EVENT_HANDLES + slot as isize
+        }
+        None => fail(ERROR_NOT_ENOUGH_MEMORY, 0),
+    }
+}
+
+pub extern "win64" fn create_event_a(
+    attributes: usize,
+    manual_reset: i32,
+    initial_state: i32,
+    _name: *const u8,
+) -> isize {
+    create_event_w(attributes, manual_reset, initial_state, core::ptr::null())
+}
+
+pub extern "win64" fn set_event(handle: isize) -> i32 {
+    let Some(Some(ev)) = event(handle) else {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    };
+    ev.signaled = true;
+    1
+}
+
+pub extern "win64" fn reset_event(handle: isize) -> i32 {
+    let Some(Some(ev)) = event(handle) else {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    };
+    ev.signaled = false;
+    1
+}
+
+/// `CloseHandle` for an event: `None` if `handle` is not one.
+pub fn close_event(handle: isize) -> Option<i32> {
+    let entry = event(handle)?;
     Some(if entry.take().is_some() { 1 } else { fail(ERROR_INVALID_HANDLE, 0) })
 }

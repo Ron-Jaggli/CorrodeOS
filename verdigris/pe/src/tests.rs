@@ -564,9 +564,15 @@ fn export_tables_that_lie_are_not_tables() {
     assert!(exports::Exports::parse(&good[..10]).is_none());
     // A name that fills its whole field has no zero, and is still read.
     let long = [b'A'; exports::NAME_LEN];
-    let full = table(&[(b"kernel32.dll", &long, 7)]);
+    let full = table(&[(b"d3dcompiler_47.dll", &long, 7)]);
     let exports = exports::Exports::parse(&full).unwrap();
-    assert_eq!(exports.find(b"kernel32.dll", &long), Some(7));
+    assert_eq!(exports.find(b"D3DCOMPILER_47.DLL", &long), Some(7));
+
+    // `imports_any_dll` matches case-insensitively and ignores unrelated DLLs.
+    let good = importing(&CONSOLE);
+    let pe = Pe::parse(&good, ALLOWED).unwrap();
+    assert!(pe.imports_any_dll(&[b"KERNEL32.DLL"]));
+    assert!(!pe.imports_any_dll(&[b"d3d11.dll", b"dxgi.dll"]));
 }
 
 #[test]

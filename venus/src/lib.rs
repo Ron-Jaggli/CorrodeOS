@@ -167,6 +167,14 @@ mod tests {
             vk::image_layout::TRANSFER_DST_OPTIMAL,
             [1.0, 0.0, 0.0, 1.0],
         );
+        commands::encode_cmd_clear_depth_stencil_image(
+            &mut enc,
+            1,
+            3,
+            vk::image_layout::TRANSFER_DST_OPTIMAL,
+            1.0,
+            0,
+        );
         commands::encode_cmd_draw(&mut enc, 1, 3, 1, 0, 0);
         commands::encode_cmd_dispatch(&mut enc, 1, 2, 1, 1);
         assert!(enc.len() > 64);

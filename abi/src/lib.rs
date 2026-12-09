@@ -332,7 +332,9 @@ pub mod window {
     /// up to eight ASCII bytes of word 3, little-endian. Word 2 is 1 for a
     /// panel docked along the top of the screen -- as wide as the screen,
     /// whatever was asked, with no title bar and never covered. The answer
-    /// carries the window's capability and says its size in words 0 and 1.
+    /// carries the window's capability and says its size in words 0 and 1,
+    /// its number in word 2 (what [`DESTROY`] takes), and the screen's size
+    /// in word 3: its width in the high half, its height in the low.
     pub const OPEN: u64 = 60;
     pub const OPENED: u64 = 61;
     /// Flags, in word 2 of `OPEN`.
@@ -354,6 +356,11 @@ pub mod window {
     /// With POPOVER: a context menu, placed at the pointer where the
     /// desktop was right-clicked instead of under the menu bar.
     pub const MENU: u64 = 32;
+    /// An `OPEN` flag: tell the window where the pointer is as it moves
+    /// over it ([`MOTION`]). Only windows that ask are told: a screen where
+    /// nothing moves wakes nobody, and one where the pointer moves wakes
+    /// only the window under it.
+    pub const POINTER: u64 = 64;
 
     /// A key, while this window has the keyboard. Words as `ps2::LABEL_KEY`.
     pub const KEY: u64 = 62;
@@ -468,6 +475,15 @@ pub mod window {
     /// [`RUN_TEXT_MOST`] or this is not the runner's endpoint.
     pub const RUN_TEXT: u64 = 88;
     pub const RUN_TEXT_MOST: usize = 2048;
+    /// The pointer moved over a window opened with [`POINTER`]: words 0 and
+    /// 1 are where, from the window's top left corner; word 2 the buttons
+    /// held. A burst of movement leaves only the last in the queue.
+    pub const MOTION: u64 = 89;
+    /// A call: close the caller's own window number word 0, which
+    /// [`OPENED`] gave in its word 2, while the program goes on. As if the
+    /// program had finished, for that window alone. The answer's word 0 is
+    /// 1 if it was the caller's and open; 0 if not.
+    pub const DESTROY: u64 = 90;
     /// The calls only the shell endpoint takes.
     pub const SHELL_ONLY: [u64; 6] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT];
 
@@ -537,6 +553,10 @@ pub mod log {
     pub const END_STOPPED: u64 = 2;
     /// It faulted, on the exception vector in word 1, and was stopped.
     pub const END_FAULTED: u64 = 3;
+    /// It opened a window and went on running there: its output is not
+    /// shown any more, and it is not stopped at a deadline. It ends when it
+    /// does, or when its window's close button is answered.
+    pub const END_WINDOWED: u64 = 4;
     /// Bytes in one message.
     pub const CAPACITY: usize = 32;
 }
@@ -592,11 +612,23 @@ pub mod verdigris {
     /// Memory to buy its heap from (`malloc`, `HeapAlloc`): a budget of
     /// [`POOL_PAGES`], taken only as the heap grows.
     pub const POOL: usize = 3;
-    pub const POOL_PAGES: u64 = 4096;
+    pub const POOL_PAGES: u64 = 8192;
     /// Where each piece of the heap's memory goes, from this slot up to
     /// `HEAP + HEAP_PIECES - 1`.
     pub const HEAP: usize = 4;
     pub const HEAP_PIECES: usize = 8;
+    /// For a GUI or 3D program: a send-only endpoint to the window server
+    /// ([`app::WINDOWS`](super::app::WINDOWS)).
+    pub const WINDOWS: usize = 12;
+    /// Where its windows' capabilities go, one slot each, from here up: the
+    /// most top-level windows a program may have open at once.
+    pub const WINDOW: usize = 13;
+    pub const WINDOW_SLOTS: usize = 4;
+    /// Hardware 3D broker endpoint (send-only), granted when a PE imports
+    /// Direct3D/DXGI and `gpu3d` is active.
+    pub const GPU3D: usize = 17;
+    /// Staging/command shared memory slot allocated from [`POOL`] for `GPU3D`.
+    pub const GPU3D_SHMEM: usize = 18;
 
     /// The thread environment block, two pages, read through `gs` as on
     /// Windows (`gs:[0x30]` is its own address). The kernel writes its

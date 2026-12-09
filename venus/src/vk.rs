@@ -151,6 +151,7 @@ pub mod cmd {
     pub const CMD_COPY_BUFFER_TO_IMAGE: i32 = 115;
     pub const CMD_COPY_IMAGE_TO_BUFFER: i32 = 116;
     pub const CMD_CLEAR_COLOR_IMAGE: i32 = 119;
+    pub const CMD_CLEAR_DEPTH_STENCIL_IMAGE: i32 = 120;
     pub const CMD_PIPELINE_BARRIER: i32 = 126;
     pub const CMD_BEGIN_RENDER_PASS: i32 = 133;
     pub const CMD_END_RENDER_PASS: i32 = 135;

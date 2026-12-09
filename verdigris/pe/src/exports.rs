@@ -8,16 +8,16 @@
 //!
 //! The layout: [`MAGIC`], then the number of entries and the size of one
 //! ([`ENTRY`]) as two little-endian `u32`s, then the entries. Each is a DLL
-//! name in 16 bytes and a function name in 40, both zero-padded, then the
+//! name in 24 bytes and a function name in 64, both zero-padded, then the
 //! function's address as a little-endian `u64`.
 
 pub const MAGIC: [u8; 8] = *b"VRDGEXP1";
 pub const HEADER: usize = 16;
-pub const ENTRY: usize = 64;
-pub const DLL_LEN: usize = 16;
-pub const NAME_LEN: usize = 40;
+pub const ENTRY: usize = 96;
+pub const DLL_LEN: usize = 24;
+pub const NAME_LEN: usize = 64;
 /// Most entries a table may have.
-pub const MAX_ENTRIES: usize = 256;
+pub const MAX_ENTRIES: usize = 768;
 
 /// A table that has passed its checks.
 #[derive(Clone, Copy, Debug)]
