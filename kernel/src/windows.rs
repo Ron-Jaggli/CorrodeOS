@@ -185,8 +185,11 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         });
         table.len() - 1
     });
-    without_interrupts(|| NEW.lock().push(index));
     Some(index)
+}
+
+pub fn announce(index: usize) {
+    without_interrupts(|| NEW.lock().push(index));
 }
 
 /// The live windows titled `title` (8 bytes, as stored), oldest first.

@@ -656,6 +656,18 @@ impl<'a> Pe<'a> {
         result
     }
 
+    pub fn each_unresolved(
+        &self,
+        mut resolve: impl FnMut(&[u8], &[u8]) -> Option<u64>,
+        mut each: impl FnMut(Import<'a>),
+    ) {
+        self.each_import(|import| {
+            if resolve(import.dll, import.name).is_none() {
+                each(import);
+            }
+        });
+    }
+
     /// Where it is loaded: its preferred base, or where it was moved to.
     pub fn base(&self) -> u64 {
         self.base
