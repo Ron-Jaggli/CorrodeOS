@@ -47,10 +47,25 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
         return refuse(FILE_NOT_FOUND);
     };
     let folder = corrode_shell::fs::parent_of(path).unwrap_or("/");
+    let pe = corrode_pe::Pe::parse(
+        exe.data,
+        corrode_abi::layout::IMAGE_BASE..corrode_abi::verdigris::KERNEL32_BASE,
+    );
     // A program that says it has windows is handed the window server, and
-    // its output goes to the log: nobody waits on it.
-    let gui = corrode_pe::Pe::parse(exe.data, corrode_abi::layout::IMAGE_BASE..corrode_abi::verdigris::KERNEL32_BASE)
-        .is_ok_and(|pe| pe.is_gui());
+    // its output goes to the log: nobody waits on it. A console 3D benchmark
+    // importing Direct3D/DXGI/user32 still receives WINDOWS while keeping
+    // its console output stream.
+    let gui = pe.is_ok_and(|pe| pe.is_gui());
+    let needs_window = gui
+        || pe.is_ok_and(|pe| {
+            pe.imports_any_dll(&[
+                b"user32.dll",
+                b"d3d9.dll",
+                b"d3d11.dll",
+                b"d3d12.dll",
+                b"dxgi.dll",
+            ])
+        });
     // A task's name lives as long as the task: the file's name, cut short.
     let name: alloc::string::String = corrode_shell::fs::name_of(path).chars().take(15).collect();
     let name: &'static str = alloc::boxed::Box::leak(name.into_boxed_str());
@@ -72,7 +87,8 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
         page: SERVICE_PAGE_SLOT,
         output: if gui { SERVICE_LOG_SLOT } else { SERVICE_SPARE_SLOT },
         log: SERVICE_LOG_SLOT,
-        windows: gui.then_some(SERVICE_WINDOWS_SLOT),
+        windows: needs_window.then_some(SERVICE_WINDOWS_SLOT),
+        grant_gpu3d: true,
     };
     let started = output
         .map_err(|_| "no endpoint for its output")
@@ -168,57 +184,6 @@ struct Watch {
     /// faulted.
     name: &'static str,
     image: Option<(u64, u64)>,
-}
-
-/// Where a Windows program faulted, as two lines: the place, as module +
-/// offset (the program, a function of kernel32's, or "outside any
-/// module") with the address a page fault was about; and the import it
-/// called last, if that can be known. It can when the fault is inside
-/// kernel32, which only runs when the program calls it. Otherwise it
-/// cannot: imports are bound straight to kernel32's code, so no call to one
-/// passes anything that could keep count.
-fn fault_lines(watch: &Watch, vector: u8, (rip, cr2, code): (u64, u64, u64)) -> [alloc::string::String; 2] {
-    use alloc::format;
-    let in_kernel32 = modules::find("kernel32").and_then(|kernel32| task::user::kernel32_function_at(kernel32.bytes, rip));
-    let place = match (watch.image.filter(|(base, end)| (*base..*end).contains(&rip)), &in_kernel32) {
-        (Some((base, _)), _) => format!("{}+{:#x}", watch.name, rip - base),
-        (None, Some((dll, name, offset))) => format!("{dll}!{name}+{offset:#x}"),
-        (None, None) if (corrode_abi::verdigris::KERNEL32_BASE..corrode_abi::verdigris::TEB).contains(&rip) => {
-            format!("kernel32.dll+{:#x}", rip - corrode_abi::verdigris::KERNEL32_BASE)
-        }
-        (None, None) => format!("{rip:#x}, outside any module"),
-    };
-    let access = match vector {
-        14 if code & 16 != 0 => format!(", running code at {cr2:#x}"),
-        14 if code & 2 != 0 => format!(", writing {cr2:#x}"),
-        14 => format!(", reading {cr2:#x}"),
-        _ => alloc::string::String::new(),
-    };
-    let last = match in_kernel32 {
-        Some((dll, name, _)) => format!("the last import it called: {dll}!{name}"),
-        None => alloc::string::String::from(
-            "the last import it called is not known: imports go straight to kernel32",
-        ),
-    };
-    [format!("fault at {place}{access}"), last]
-}
-
-/// Send a note about a program on its output: 32 bytes a message, as
-/// kernel32 sends its lines, but labelled as the kernel's (`log::NOTE`), so
-/// what reads it can show it without taking it for the program's own.
-fn send_note(text: &str) {
-    use corrode_abi::log;
-    let bytes = text.as_bytes();
-    let mut chunks = bytes.chunks(32).peekable();
-    while let Some(chunk) = chunks.next() {
-        let mut part = [0u8; 32];
-        part[..chunk.len()].copy_from_slice(chunk);
-        let label = if chunks.peek().is_some() { log::NOTE_TEXT } else { log::NOTE };
-        let mut words = [0u64; 4];
-        for (word, eight) in words.iter_mut().zip(part.chunks(8)) {
-            *word = u64::from_le_bytes(eight.try_into().unwrap_or([0; 8]));
-        }
-        let _ = ipc::send(WATCH_OUTPUT, ipc::Message { label, words }, None);
     /// It has windows: it is not waited on, nor stopped at a deadline.
     gui: bool,
 }
@@ -527,7 +492,14 @@ fn view_checks() {
         println!("verdigris  : no files on the boot medium (a vault keeps them); reader.exe is not run");
         return;
     };
-    let slots = Slots { view: VIEW_ENDPOINT, page: VIEW_PAGE, output: LOG_ENDPOINT, log: LOG_ENDPOINT, windows: None };
+    let slots = Slots {
+        view: VIEW_ENDPOINT,
+        page: VIEW_PAGE,
+        output: LOG_ENDPOINT,
+        log: LOG_ENDPOINT,
+        windows: None,
+        grant_gpu3d: false,
+    };
     let started = start_windows("reader.exe", program.bytes, "reader.exe", READER_FOLDER, &[READER_ALLOWED], tree, &slots);
     let (reader, server) = match started {
         Ok(started) => started,
@@ -576,8 +548,10 @@ struct Slots {
     output: cap::CapPtr,
     /// The log, for the view's own lines, held with GRANT.
     log: cap::CapPtr,
-    /// The window server, send-only, for a program of the GUI subsystem.
+    /// The window server, send-only, for a GUI or 3D program.
     windows: Option<cap::CapPtr>,
+    /// Whether importing Direct3D/DXGI should grant `verdigris::GPU3D` when available.
+    grant_gpu3d: bool,
 }
 
 /// Make a Windows program and its view (`fileview`), not started: the
@@ -634,6 +608,11 @@ fn start_windows(
             offset += bytes.len();
         }
     }
+    let needs_gpu3d = slots.grant_gpu3d
+        && corrode_pe::Pe::parse(exe, corrode_abi::layout::IMAGE_BASE..verdigris::KERNEL32_BASE)
+            .is_ok_and(|pe| {
+                pe.imports_any_dll(&[b"d3d9.dll", b"d3d11.dll", b"d3d12.dll", b"dxgi.dll"])
+            });
     let program = task::spawn_windows(name, exe, kernel32.bytes).map_err(|error| {
         println!("desktop    : {name} was refused: {error:?}");
         "not a program Verdigris runs"
@@ -670,7 +649,8 @@ fn start_windows(
         .is_ok()
         && slots.windows.is_none_or(|windows| {
             cap::grant(program, windows, verdigris::WINDOWS, cap::Rights::WRITE).is_ok()
-        });
+        })
+        && (!needs_gpu3d || !gpu3d::running() || gpu3d::grant_to(program, verdigris::GPU3D));
     if !(served && given) {
         return Err("its capabilities could not be handed out");
     }

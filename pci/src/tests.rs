@@ -434,3 +434,29 @@ fn mcfg_entries_are_read_unaligned() {
 
     assert_eq!(mcfg::allocations(&table[..20]).count(), 0);
 }
+
+#[test]
+fn sizing_pauses_io_and_memory_decoding() {
+    let fake = card();
+    fake.set(STATUS, &[0x10, 0xf9]);
+    let cmd = COMMAND_IO | COMMAND_MEMORY | COMMAND_BUS_MASTER;
+    fake.write16(COMMAND, cmd);
+    let header = Header::read(&fake).unwrap();
+    fake.log.borrow_mut().clear();
+
+    let bars = read_bars(&fake, &header);
+    assert!(bars[0].memory().is_some());
+
+    let log = fake.log.borrow();
+    assert!(log.len() > 2);
+    assert_eq!(
+        log.first().copied(),
+        Some((COMMAND, Width::Word, COMMAND_BUS_MASTER as u32))
+    );
+    assert_eq!(log.last().copied(), Some((COMMAND, Width::Word, cmd as u32)));
+    for &(offset, _, _) in &log[1..log.len() - 1] {
+        assert!((BAR0..BAR0 + 24).contains(&offset));
+    }
+    assert_eq!(fake.read16(COMMAND), cmd);
+    assert_eq!(fake.read16(STATUS), 0xf910);
+}

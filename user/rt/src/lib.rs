@@ -312,6 +312,27 @@ pub fn call_until(endpoint: usize, message: Message, into: Option<usize>, deadli
     Ok(Received::from_registers(&out))
 }
 
+/// Send a message carrying `capability` (narrowed by `mask`) and block until answered.
+///
+/// `into` is where a capability arriving in the answer should land.
+pub fn call_with(
+    endpoint: usize,
+    message: Message,
+    capability: usize,
+    mask: u32,
+    into: Option<usize>,
+) -> Result<Received> {
+    let args = sys::Args {
+        r12: capability as u64,
+        r13: mask as u64,
+        r14: slot_or_none(into),
+        ..message.args(endpoint)
+    };
+    let out = sys::call(abi::SYS_CALL, args);
+    check(out.rax)?;
+    Ok(Received::from_registers(&out))
+}
+
 /// Block until a message arrives.
 ///
 /// `into` is where a capability sent with it should land, and `reply` where

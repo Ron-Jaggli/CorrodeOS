@@ -1,28 +1,22 @@
-//! A display driver for the virtio GPU, in ring 3.
+//! A display and 3D GPU driver for the virtio GPU, in ring 3.
 //!
-//! The kernel's compositor draws through the `Renderer` trait. When this
-//! driver is running, what is behind that trait is a call to this task: it
-//! receives command records in memory it shares with the kernel, draws them
-//! with the same software renderer the kernel would have used -- into
-//! memory its device scans out -- and when told to present, has the device
-//! copy the changed rectangles to the host and show them.
-//!
-//! Everything a real GPU driver needs from the system is used here: the
-//! device's configuration space, its registers, an MSI-X interrupt, memory
-//! the device reads by DMA, and the physical addresses of that memory. The
-//! capabilities for all of them are listed in `corrode_abi::gpu`, and that
-//! list is everything this task can touch.
-//!
-//! The device protocol is the Virtual I/O Device specification 1.2: 3.1 for
-//! bringing a device up, 4.1 for the PCI transport, 5.7 for the GPU.
+//! In 2D mode (`GPU=virtio`), this drives the VirtIO 2D scanout path using the
+//! software renderer into `gpu::SCREEN`. When QEMU offers 3D + blob + context
+//! init + `hostmem` SHM (`virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M`), it
+//! additionally activates [`venus::VenusServer`] and serves `corrode_abi::gpu3d`
+//! calls for hardware-accelerated Vulkan rendering in ring 3.
 
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod venus;
+
 use corrode_render::damage::Damage;
 use corrode_render::software::SoftwareRenderer;
 use corrode_render::{wire, Command, CommandList, PixelFormat, Rect, Renderer, SurfaceInfo};
-use corrode_rt::abi::gpu;
+use corrode_rt::abi::{gpu, gpu3d};
 use corrode_rt::device::{Config, Interrupt, Mmio};
 use corrode_rt::{abi, identify, println, recv, reply, Error, Message};
 use corrode_virtio::gpu as cmd;
@@ -32,56 +26,48 @@ use corrode_virtio::{status, F_VERSION_1};
 
 corrode_rt::entry!(main);
 
-/// The one resource: the screen.
 const RESOURCE: u32 = 1;
-/// The control queue is queue 0.
 const CONTROL_QUEUE: u16 = 0;
 const PAGE: usize = 4096;
 
-/// How the queue memory is laid out, by page.
 const QUEUE_RING: usize = 0;
 const QUEUE_REQUESTS: usize = 1;
-/// Two pages of responses, so a batch can be as long as the damage list.
 const QUEUE_RESPONSES: usize = 2;
 const QUEUE_ENTRIES: usize = 4;
+const QUEUE_SCRATCH_REQ: usize = 14;
+const QUEUE_SCRATCH_RESP: usize = 15;
 
 const REQUEST_SLOT: usize = 256;
 const RESPONSE_SLOT: usize = 512;
-/// Requests in one batch: eight rectangles to transfer and one flush.
 const BATCH: usize = 9;
-
-/// Most command records one submit may carry.
 const MAX_COMMANDS: usize = 512;
 
-/// A structure inside one of the device's BARs.
 #[derive(Clone, Copy)]
-struct Window {
-    bar: usize,
-    offset: usize,
+pub(crate) struct Window {
+    pub bar: usize,
+    pub offset: usize,
 }
 
-/// The device, set up.
-struct Device {
+pub(crate) struct Device {
     bars: [Option<Mmio>; 6],
     common: Window,
     doorbell: Window,
+    pub device_cfg: Option<Window>,
+    pub host_shm: Option<(usize, u64, u64)>,
+    pub venus_offered: bool,
     queue: Queue,
-    /// Virtual and physical addresses of the queue memory's pages.
-    pages: Pages,
-    /// The interrupt, if the device took a vector. Without one the driver
-    /// polls, which works and costs a CPU.
+    pub pages: Pages,
     irq: Option<Interrupt>,
 }
 
-/// A memory capability, mapped, with every page's physical address.
-struct Pages {
-    base: *mut u8,
-    len: usize,
-    slot: usize,
+pub(crate) struct Pages {
+    pub base: *mut u8,
+    pub len: usize,
+    pub slot: usize,
 }
 
 impl Pages {
-    fn map(slot: usize) -> Result<Pages, Error> {
+    pub fn map(slot: usize) -> Result<Pages, Error> {
         let mapping = corrode_rt::map(slot)?;
         Ok(Pages {
             base: mapping.address,
@@ -90,22 +76,19 @@ impl Pages {
         })
     }
 
-    fn page(&self, page: usize) -> *mut u8 {
+    pub fn page(&self, page: usize) -> *mut u8 {
         assert!(page * PAGE < self.len);
         // SAFETY: inside the mapping, just checked.
         unsafe { self.base.add(page * PAGE) }
     }
 
-    fn physical(&self, page: usize) -> Result<u64, Error> {
+    pub fn physical(&self, page: usize) -> Result<u64, Error> {
         corrode_rt::physical(self.slot, page)
     }
 
-    /// The bytes of `len` starting `offset` into page `page`.
-    fn bytes(&mut self, page: usize, offset: usize, len: usize) -> &mut [u8] {
+    pub fn bytes(&mut self, page: usize, offset: usize, len: usize) -> &mut [u8] {
         assert!(offset + len <= PAGE);
-        // SAFETY: inside one page of the mapping, which is ours for the life
-        // of the task. The device reads requests and writes responses here,
-        // but only between `submit` and `take`, while this slice is not held.
+        // SAFETY: inside one page of our owned mapping, accessed only outside device DMA.
         unsafe { core::slice::from_raw_parts_mut(self.page(page).add(offset), len) }
     }
 }
@@ -148,10 +131,27 @@ impl Device {
         mmio.read32(base + at)
     }
 
-    /// A 64-bit field, written as two halves, low first, as 4.1.3.1 allows.
     fn write64(&self, at: usize, value: u64) {
         self.write32(at, value as u32);
         self.write32(at + 4, (value >> 32) as u32);
+    }
+
+    pub(crate) fn read_device32(&self, at: usize) -> Option<u32> {
+        let cfg = self.device_cfg?;
+        let mmio = self.bars[cfg.bar].as_ref()?;
+        Some(mmio.read32(cfg.offset + at))
+    }
+
+    pub(crate) fn host_shm_ptr(&self) -> Option<(*mut u8, usize)> {
+        let (bar, offset, len) = self.host_shm?;
+        let mmio = self.bars[bar].as_ref()?;
+        let end = (offset as usize).checked_add(len as usize)?;
+        if end > mmio.len() {
+            return None;
+        }
+        // SAFETY: offset..offset+len fits inside the mapped BAR `bar`.
+        let ptr = unsafe { (mmio.address() as *mut u8).add(offset as usize) };
+        Some((ptr, len as usize))
     }
 
     fn ring(&self) {
@@ -159,12 +159,26 @@ impl Device {
         mmio.write16(base, CONTROL_QUEUE);
     }
 
-    /// Send a batch of requests and wait until the device has answered all
-    /// of them. Each is `(request length, extra buffers, response length)`;
-    /// request `i` was written at slot `i` of the request page.
-    ///
-    /// Returns the response type of the first answer that was not success,
-    /// or the last one if all were.
+    fn wait_tokens(&mut self, tokens: &[u16]) -> Result<(), Error> {
+        let mut answered = 0;
+        while answered < tokens.len() {
+            while let Some(used) = self.queue.take() {
+                if tokens.contains(&used.token) {
+                    answered += 1;
+                }
+            }
+            if answered < tokens.len() {
+                match self.irq {
+                    Some(irq) => {
+                        let _ = irq.wait()?;
+                    }
+                    None => corrode_rt::yield_now(),
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self, batch: &[(usize, &[Buffer], usize)]) -> Result<u32, Error> {
         let requests = self.pages.physical(QUEUE_REQUESTS)?;
         let responses = self.pages.physical(QUEUE_RESPONSES)?;
@@ -199,24 +213,7 @@ impl Device {
                 .ok_or(Error::NoSpace)?;
         }
         self.ring();
-
-        let mut answered = 0;
-        while answered < batch.len() {
-            while let Some(used) = self.queue.take() {
-                if tokens.contains(&used.token) {
-                    answered += 1;
-                }
-            }
-            if answered < batch.len() {
-                match self.irq {
-                    // Asleep in the kernel until the device signals.
-                    Some(irq) => {
-                        irq.wait()?;
-                    }
-                    None => corrode_rt::yield_now(),
-                }
-            }
-        }
+        self.wait_tokens(&tokens[..batch.len()])?;
 
         let mut worst = cmd::RESP_OK_NODATA;
         for i in 0..batch.len() {
@@ -237,8 +234,12 @@ impl Device {
         Ok(worst)
     }
 
-    /// One request, its answer checked.
-    fn one(&mut self, len: usize, extra: &[Buffer], response_len: usize) -> Result<(), Error> {
+    pub(crate) fn one(
+        &mut self,
+        len: usize,
+        extra: &[Buffer],
+        response_len: usize,
+    ) -> Result<(), Error> {
         match self.run(&[(len, extra, response_len)])? {
             kind if kind >= cmd::RESP_ERR_UNSPEC => {
                 println!("the device refused a command: {:#x}", kind);
@@ -248,14 +249,77 @@ impl Device {
         }
     }
 
-    fn request(&mut self, slot: usize) -> &mut [u8] {
+    /// Submit one command whose response goes into `QUEUE_SCRATCH_RESP` (up to 4 KiB).
+    pub(crate) fn one_scratch_resp(
+        &mut self,
+        len: usize,
+        extra: &[Buffer],
+        response_len: usize,
+    ) -> Result<u32, Error> {
+        assert!(response_len <= PAGE);
+        let req_phys = self.pages.physical(QUEUE_REQUESTS)?;
+        let resp_phys = self.pages.physical(QUEUE_SCRATCH_RESP)?;
+        let mut chain = [Buffer {
+            address: 0,
+            len: 0,
+            device_writes: false,
+        }; queue::MAX_SIZE as usize];
+        chain[0] = Buffer {
+            address: req_phys,
+            len: len as u32,
+            device_writes: false,
+        };
+        chain[1..1 + extra.len()].copy_from_slice(extra);
+        chain[1 + extra.len()] = Buffer {
+            address: resp_phys,
+            len: response_len as u32,
+            device_writes: true,
+        };
+        let tok = self
+            .queue
+            .submit(&chain[..2 + extra.len()])
+            .ok_or(Error::NoSpace)?;
+        self.ring();
+        self.wait_tokens(&[tok])?;
+        let kind = cmd::response_type(self.scratch_resp(cmd::HEADER_LEN));
+        Ok(kind)
+    }
+
+    pub(crate) fn request(&mut self, slot: usize) -> &mut [u8] {
         self.pages
             .bytes(QUEUE_REQUESTS, slot * REQUEST_SLOT, REQUEST_SLOT)
     }
+
+    pub(crate) fn response(&mut self, slot: usize, len: usize) -> &[u8] {
+        assert!(len <= RESPONSE_SLOT);
+        self.pages.bytes(QUEUE_RESPONSES, slot * RESPONSE_SLOT, len)
+    }
+
+    pub(crate) fn scratch_req_mut(&mut self, len: usize) -> &mut [u8] {
+        self.pages.bytes(QUEUE_SCRATCH_REQ, 0, len)
+    }
+
+    pub(crate) fn scratch_req_phys(&self) -> Result<u64, Error> {
+        self.pages.physical(QUEUE_SCRATCH_REQ)
+    }
+
+    pub(crate) fn scratch_resp(&mut self, len: usize) -> &[u8] {
+        self.pages.bytes(QUEUE_SCRATCH_RESP, 0, len)
+    }
 }
 
-/// Bring the device up, as 3.1.1 lists it, as far as a running control
-/// queue.
+fn ensure_bar(bars: &mut [Option<Mmio>; 6], bar: usize) -> Result<(), Error> {
+    if bars[bar].is_none() {
+        let slot = gpu::BARS + bar;
+        if identify(slot).map(|(kind, _)| kind) != Ok(abi::kind::DEVICE_MEMORY) {
+            println!("BAR {} holds a structure and was not given to us", bar);
+            return Err(Error::Empty);
+        }
+        bars[bar] = Some(Mmio::map(slot)?);
+    }
+    Ok(())
+}
+
 fn bring_up() -> Result<Device, Error> {
     let config = Config(gpu::DEVICE);
     config.enable()?;
@@ -265,25 +329,13 @@ fn bring_up() -> Result<Device, Error> {
         return Err(Error::Invalid);
     };
 
-    // Map the BARs the structures are in, and only those.
     let mut bars: [Option<Mmio>; 6] = [None, None, None, None, None, None];
-    for region in [common_region, notify_region] {
-        let bar = region.bar as usize;
-        if bars[bar].is_none() {
-            let slot = gpu::BARS + bar;
-            if identify(slot).map(|(kind, _)| kind) != Ok(abi::kind::DEVICE_MEMORY) {
-                println!("BAR {} holds a structure and was not given to us", bar);
-                return Err(Error::Empty);
-            }
-            bars[bar] = Some(Mmio::map(slot)?);
-        }
-    }
+    ensure_bar(&mut bars, common_region.bar as usize)?;
+    ensure_bar(&mut bars, notify_region.bar as usize)?;
 
     let pages = Pages::map(gpu::QUEUE)?;
     let ring = queue::Layout::new(queue::MAX_SIZE).ok_or(Error::Invalid)?;
-    // SAFETY: page 0 of the queue memory is ours, mapped writable for the
-    // life of the task, 4 KiB aligned, and holds the whole ring; the only
-    // other party to it is the device it is about to be given to.
+    // SAFETY: page 0 of the queue memory is ours, mapped writable for the life of the task.
     let queue = unsafe { Queue::new(pages.page(QUEUE_RING), ring) };
 
     let mut device = Device {
@@ -296,12 +348,14 @@ fn bring_up() -> Result<Device, Error> {
             bar: notify_region.bar as usize,
             offset: notify_region.offset as usize,
         },
+        device_cfg: None,
+        host_shm: None,
+        venus_offered: false,
         queue,
         pages,
         irq: None,
     };
 
-    // Reset, and wait for the device to say it has.
     device.write8(common::DEVICE_STATUS, 0);
     while device.read8(common::DEVICE_STATUS) != 0 {
         corrode_rt::yield_now();
@@ -311,16 +365,35 @@ fn bring_up() -> Result<Device, Error> {
     state |= status::DRIVER;
     device.write8(common::DEVICE_STATUS, state);
 
-    // Features: version 1, and nothing else. No 3D, no EDID, no blobs.
+    device.write32(common::DEVICE_FEATURE_SELECT, 0);
+    let offered_low = device.read32(common::DEVICE_FEATURE) as u64;
     device.write32(common::DEVICE_FEATURE_SELECT, 1);
-    let offered = (device.read32(common::DEVICE_FEATURE) as u64) << 32;
+    let offered = ((device.read32(common::DEVICE_FEATURE) as u64) << 32) | offered_low;
     if offered & F_VERSION_1 == 0 {
         println!("the device does not speak virtio 1");
         device.write8(common::DEVICE_STATUS, state | status::FAILED);
         return Err(Error::Invalid);
     }
+
+    let shm_candidate = layout.host_visible_shm();
+    let want_venus = (offered & cmd::F_VIRGL != 0)
+        && (offered & cmd::F_RESOURCE_BLOB != 0)
+        && (offered & cmd::F_CONTEXT_INIT != 0)
+        && layout.device.is_some()
+        && shm_candidate.is_some()
+        && identify(gpu::POOL).is_ok()
+        && shm_candidate.is_some_and(|s| {
+            identify(gpu::BARS + s.bar as usize).map(|(k, _)| k) == Ok(abi::kind::DEVICE_MEMORY)
+        });
+
+    let accepted_low = if want_venus {
+        (cmd::F_VIRGL | cmd::F_RESOURCE_BLOB | cmd::F_CONTEXT_INIT) as u32
+    } else {
+        0
+    };
+
     device.write32(common::DRIVER_FEATURE_SELECT, 0);
-    device.write32(common::DRIVER_FEATURE, 0);
+    device.write32(common::DRIVER_FEATURE, accepted_low);
     device.write32(common::DRIVER_FEATURE_SELECT, 1);
     device.write32(common::DRIVER_FEATURE, (F_VERSION_1 >> 32) as u32);
     state |= status::FEATURES_OK;
@@ -330,7 +403,19 @@ fn bring_up() -> Result<Device, Error> {
         return Err(Error::Refused);
     }
 
-    // Configuration changes are not interesting yet.
+    if want_venus {
+        if let (Some(dev_cfg), Some(shm)) = (layout.device, shm_candidate) {
+            ensure_bar(&mut device.bars, dev_cfg.bar as usize)?;
+            ensure_bar(&mut device.bars, shm.bar as usize)?;
+            device.device_cfg = Some(Window {
+                bar: dev_cfg.bar as usize,
+                offset: dev_cfg.offset as usize,
+            });
+            device.host_shm = Some((shm.bar as usize, shm.offset, shm.length));
+            device.venus_offered = true;
+        }
+    }
+
     device.write16(common::MSIX_CONFIG, common::NO_VECTOR);
 
     device.write16(common::QUEUE_SELECT, CONTROL_QUEUE);
@@ -345,8 +430,6 @@ fn bring_up() -> Result<Device, Error> {
     device.write64(common::QUEUE_DRIVER, ring_physical + ring.avail as u64);
     device.write64(common::QUEUE_DEVICE, ring_physical + ring.used as u64);
 
-    // MSI-X entry 0, which is the one the kernel aimed at our CPU. The
-    // device reads back NO_VECTOR if it could not take it.
     device.write16(common::QUEUE_MSIX_VECTOR, 0);
     if device.read16(common::QUEUE_MSIX_VECTOR) == 0
         && identify(gpu::IRQ).map(|(kind, _)| kind) == Ok(abi::kind::INTERRUPT)
@@ -362,23 +445,17 @@ fn bring_up() -> Result<Device, Error> {
     Ok(device)
 }
 
-/// The screen: a resource the size of the display, backed by our memory,
-/// shown on scanout 0.
-struct Screen {
-    device: Device,
+pub(crate) struct Screen {
+    pub device: Device,
     renderer: SoftwareRenderer,
-    info: SurfaceInfo,
-    /// Where the wallpaper is painted, if there was memory for it.
+    pub info: SurfaceInfo,
     wallpaper: Option<&'static mut [u32]>,
 }
 
 fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
-    // What is plugged in?
     let len = cmd::get_display_info(device.request(0));
     device.one(len, &[], cmd::DISPLAY_INFO_LEN)?;
-    let answer = device
-        .pages
-        .bytes(QUEUE_RESPONSES, 0, cmd::DISPLAY_INFO_LEN);
+    let answer = device.response(0, cmd::DISPLAY_INFO_LEN);
     let mut chosen = None;
     let mut displays = 0;
     for index in 0..cmd::MAX_SCANOUTS {
@@ -417,13 +494,10 @@ fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
     );
     device.one(len, &[], cmd::HEADER_LEN)?;
 
-    // Backing, page by page: the memory is not contiguous and need not be.
-    // Runs of pages that happen to be adjacent are merged, which in practice
-    // makes the list short.
     let pages = bytes.div_ceil(PAGE);
     let mut entries = 0usize;
     let mut run: Option<(u64, u32)> = None;
-    let entry_capacity = (gpu::QUEUE_PAGES - QUEUE_ENTRIES) * PAGE / cmd::ENTRY_LEN;
+    let entry_capacity = (QUEUE_SCRATCH_REQ - QUEUE_ENTRIES) * PAGE / cmd::ENTRY_LEN;
     for page in 0..=pages {
         let next = if page < pages {
             Some(screen.physical(page)?)
@@ -486,33 +560,24 @@ fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
         pitch: pitch as u32,
         format: PixelFormat::XRGB8888,
     };
-    // Drawn straight into the backing, with no back buffer. Nothing the
-    // device shows changes until a transfer copies it, so the backing is
-    // already what a back buffer would be.
-    //
-    // SAFETY: `screen` is `bytes` or more of memory mapped writable for the
-    // life of this task, and nothing else in it is ever pointed at it.
+    // SAFETY: `screen` is mapped writable for the life of this task.
     let mut renderer =
         unsafe { SoftwareRenderer::new(screen.page(0), info) }.map_err(|_| Error::Invalid)?;
 
     let atlas = Pages::map(gpu::ATLAS)?;
     let wanted = (gpu::ATLAS_WIDTH * gpu::ATLAS_HEIGHT) as usize;
     if atlas.len >= wanted {
-        // SAFETY: mapped writable for the life of the task, and this is the
-        // only reference to it that will ever exist.
+        // SAFETY: mapped writable for the life of the task.
         let data = unsafe { core::slice::from_raw_parts_mut(atlas.base, wanted) };
         renderer.attach_mask_atlas(data, gpu::ATLAS_WIDTH);
     }
 
-    // Glass first, then the wallpaper, in the one block of scratch memory.
     let mut wallpaper = None;
     let screen_pixels = (info.width * info.height) as usize;
     let glass = 3 * screen_pixels + 4096;
     match Pages::map(gpu::SCRATCH) {
         Ok(scratch) if scratch.len / 4 >= glass + screen_pixels => {
-            // SAFETY: mapped writable for the life of the task, and these
-            // are the only references to it that will ever exist, split so
-            // they do not overlap.
+            // SAFETY: mapped writable for the life of the task.
             let all = unsafe {
                 core::slice::from_raw_parts_mut(scratch.base.cast::<u32>(), glass + screen_pixels)
             };
@@ -537,8 +602,6 @@ fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
 }
 
 impl Screen {
-    /// Copy the damaged rectangles to the host and show them: one transfer
-    /// each and one flush, as one batch, and one wait.
     fn present(&mut self, rects: &[Rect]) -> Result<(), Error> {
         let bounds = Rect::new(0, 0, self.info.width, self.info.height);
         let mut batch: [(usize, &[Buffer], usize); BATCH] = [(0, &[], 0); BATCH];
@@ -584,25 +647,22 @@ impl Screen {
     }
 }
 
-/// How many surfaces can be held at once: as many as the renderer shows.
 const HELD: usize = corrode_render::software::SURFACES;
 
-/// Which surface each of the slots from [`gpu::SURFACES`] holds.
 struct Held {
     slots: [Option<u32>; HELD],
 }
 
 impl Held {
-    /// The first empty slot: its place in the list, and its capability slot.
     fn free(&self) -> Option<(usize, usize)> {
         let held = self.slots.iter().position(Option::is_none)?;
         Some((held, gpu::SURFACES + held))
     }
 }
 
-/// The kernel's request, done. Returns the words of the answer.
-fn serve(
+fn serve_gpu2d(
     screen: &mut Option<Screen>,
+    venus: &mut Option<venus::VenusServer>,
     shared: &Pages,
     surfaces: &mut Held,
     message: Message,
@@ -617,7 +677,7 @@ fn serve(
                 0,
             ]);
         }
-        let (opened, displays) = open_screen(bring_up()?)?;
+        let (mut opened, displays) = open_screen(bring_up()?)?;
         let info = opened.info;
         println!(
             "{}x{} on {} display(s), {} the device's interrupt",
@@ -630,6 +690,22 @@ fn serve(
                 "polling, without"
             }
         );
+
+        if opened.device.venus_offered {
+            if corrode_rt::heap::init(gpu::POOL, gpu::HEAP, gpu::HEAP_PAGES).is_ok() {
+                match venus::VenusServer::init(&mut opened.device) {
+                    Ok(server) => {
+                        *venus = Some(server);
+                    }
+                    Err(err) => {
+                        println!("venus      : init failed ({:?}), continuing in 2D mode", err);
+                    }
+                }
+            } else {
+                println!("venus      : heap init failed, continuing in 2D mode");
+            }
+        }
+
         *screen = Some(opened);
         return Ok([
             info.width as u64,
@@ -640,21 +716,19 @@ fn serve(
     }
 
     let screen = screen.as_mut().ok_or(Error::Stale)?;
-    // SAFETY: the shared memory is mapped for the life of the task. The
-    // kernel writes it only while it is not blocked in a call to us, and we
-    // read it only while it is: this is that window.
+    // SAFETY: shared memory is mapped for the task's lifetime and synchronized by IPC.
     let bytes = unsafe { core::slice::from_raw_parts(shared.base, shared.len) };
 
     match message.label {
         gpu::SURFACE => {
             let (held, slot) = surfaces.free().ok_or(Error::Invalid)?;
+            corrode_rt::copy(gpu::INCOMING, slot, abi::rights::READ)?;
+            let _ = corrode_rt::delete(gpu::INCOMING);
             let mapped = corrode_rt::map_surface(slot)?;
             if mapped.pitch != mapped.width * 4 {
                 return Err(Error::Invalid);
             }
-            // SAFETY: the kernel mapped `width * height` pixels at that
-            // address, readable, for as long as we hold the capability. We
-            // drop it only on FORGET, after detaching the surface.
+            // SAFETY: `mapped` stays mapped as long as we keep `slot`.
             unsafe {
                 screen.renderer.attach_surface(
                     words[0] as u32,
@@ -664,8 +738,6 @@ fn serve(
                 )
             }
             .map_err(|_| Error::Invalid)?;
-            // Sent again, resized: the new capability maps the same pages
-            // at the new size, and the old one is no longer needed.
             let surface = words[0] as u32;
             if let Some(old) = surfaces.slots.iter().position(|slot| *slot == Some(surface)) {
                 let _ = corrode_rt::delete(gpu::SURFACES + old);
@@ -675,7 +747,6 @@ fn serve(
             Ok([0; 4])
         }
 
-        // A window gone: stop drawing its surface, then let it go.
         gpu::FORGET => {
             let surface = words[0] as u32;
             screen.renderer.detach_surface(surface);
@@ -734,8 +805,6 @@ fn serve(
             {
                 *rect = wire::get_rect(raw);
             }
-            // Without a back buffer this copies nothing, and says so by
-            // succeeding; it is called because a renderer is presented.
             let mut damage = Damage::new();
             for rect in &rects[..count] {
                 damage.add(*rect);
@@ -758,9 +827,7 @@ fn serve(
                 height,
             );
             let base = pixels.as_ptr();
-            // SAFETY: `pixels` is `width * height` words of this task's
-            // memory, mapped for its life and only written here, between
-            // the frames that read it.
+            // SAFETY: `pixels` belongs exclusively to this task for its lifetime.
             unsafe {
                 screen.renderer.attach_surface(
                     corrode_render::software::SURFACES as u32 - 1,
@@ -788,26 +855,35 @@ fn main() {
         }
     };
     let mut screen = None;
+    let mut venus: Option<venus::VenusServer> = None;
     let mut surfaces = Held {
         slots: [None; HELD],
     };
 
     loop {
-        // Where a surface sent with the call lands: a free slot, or the
-        // last one, which a SURFACE call will then refuse.
-        let into = surfaces.free().map_or(gpu::SURFACES + HELD - 1, |(_, slot)| slot);
-        let received = match recv(gpu::SERVE, Some(into), Some(gpu::REPLY)) {
+        let received = match recv(gpu::SERVE, Some(gpu::INCOMING), Some(gpu::REPLY)) {
             Ok(received) => received,
             Err(error) => {
                 println!("cannot receive: {:?}", error);
                 return;
             }
         };
-        let (label, words) = match serve(&mut screen, &shared, &mut surfaces, received.message) {
-            Ok(words) => (abi::STATUS_OK, words),
-            Err(error) => (error.code(), [0; 4]),
+        let msg = received.message;
+        let is_gpu3d = (gpu3d::OPEN_CTX..=gpu3d::CLOSE_CTX).contains(&msg.label);
+        let (label, words) = if is_gpu3d {
+            let reply_words = match (venus.as_mut(), screen.as_mut()) {
+                (Some(v), Some(s)) => v.handle(s, msg),
+                _ => [gpu3d::status::UNSUPPORTED, 0, 0, 0],
+            };
+            (abi::STATUS_OK, reply_words)
+        } else {
+            match serve_gpu2d(&mut screen, &mut venus, &shared, &mut surfaces, msg) {
+                Ok(words) => (abi::STATUS_OK, words),
+                Err(error) => (error.code(), [0; 4]),
+            }
         };
-        // A call that came as a one-way send has nobody to answer.
+        // Ensure any unconsumed transferred capability is dropped before next recv.
+        let _ = corrode_rt::delete(gpu::INCOMING);
         if identify(gpu::REPLY).is_ok() {
             let _ = reply(gpu::REPLY, Message::new(label, words));
         }

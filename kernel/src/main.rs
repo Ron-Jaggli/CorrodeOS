@@ -26,6 +26,7 @@ mod switcher;
 #[cfg(feature = "efi-log")]
 mod efi_log;
 mod frames;
+mod gpu3d;
 mod store;
 mod net;
 mod input;
@@ -2108,8 +2109,7 @@ const SERVICE_LOG_SLOT: cap::CapPtr = 5;
 const SERVICE_VIEW_SLOT: cap::CapPtr = 6;
 const SERVICE_PAGE_SLOT: cap::CapPtr = 7;
 /// The runner's, as well: the window server, send-only, to hand a Windows
-/// program of the GUI subsystem, which has windows as every desktop program
-/// has and nothing more.
+/// program that uses GUI or 3D windows.
 const SERVICE_WINDOWS_SLOT: cap::CapPtr = 8;
 /// The launcher also holds what it gives the programs it starts.
 const LAUNCHER_WINDOWS_SLOT: cap::CapPtr = 3;
@@ -2202,7 +2202,19 @@ fn serve(serves: Serves) {
         // its next frame.
         // A notification, filed under the sender's window title.
         if received.message.label == window::GROW {
-            let size = |word: u64| word.min(u32::MAX as u64) as u32;
+            if received.message.label == window::DESTROY {
+            let done = windows::close(received.from, words[0] as usize);
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: window::DESTROY,
+                    words: [done as u64, 0, 0, 0],
+                },
+                None,
+            );
+            continue;
+        }
+        let size = |word: u64| word.min(u32::MAX as u64) as u32;
             let queued = windows::grow(received.from, size(words[0]), size(words[1]));
             let _ = ipc::reply(
                 SERVICE_REPLY_SLOT,
@@ -2529,7 +2541,10 @@ fn serve(serves: Serves) {
             let done = windows::close(received.from, words[0] as usize);
             let _ = ipc::reply(
                 SERVICE_REPLY_SLOT,
-                ipc::Message { label: window::DESTROY, words: [done as u64, 0, 0, 0] },
+                ipc::Message {
+                    label: window::DESTROY,
+                    words: [done as u64, 0, 0, 0],
+                },
                 None,
             );
             continue;
@@ -2581,7 +2596,12 @@ fn serve(serves: Serves) {
             .is_ok();
         let answer = ipc::Message {
             label: window::OPENED,
-            words: [width as u64, height as u64, index as u64, (screen.0 as u64) << 32 | screen.1 as u64],
+            words: [
+                width as u64,
+                height as u64,
+                index as u64,
+                ((screen.0 as u64) << 32) | screen.1 as u64,
+            ],
         };
         // Handed over without GRANT: a window is its program's to draw in,
         // not to give away.
@@ -2836,7 +2856,13 @@ fn start_desktop() {
     if let Some(id) = server {
         WINDOW_SERVER.store(id, Ordering::Release);
     }
+    if let Some(id) = grants_task {
+        grants::set_task(id);
+    }
     start_all(&[server, shell, runner, launcher_task, grants_task]);
+    // A network card, if QEMU was given one: after the grants service, which
+    // is handed the way to it.
+    net::start(grants_task);
     grants::checks(GRANTS_ENDPOINT);
     // A network card, if QEMU was given one: after the grants service, which
     // is handed the way to it.
@@ -4693,7 +4719,14 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
         && cap::grant(driver, GPU_QUEUE, gpu::QUEUE, Rights::READ_WRITE).is_ok()
         && cap::grant(driver, GPU_SCREEN, gpu::SCREEN, Rights::READ_WRITE).is_ok()
         && cap::grant(driver, GPU_SHARED, gpu::SHARED, Rights::READ).is_ok()
-        && cap::grant(driver, GPU_ATLAS, gpu::ATLAS, Rights::READ_WRITE).is_ok();
+        && cap::grant(driver, GPU_ATLAS, gpu::ATLAS, Rights::READ_WRITE).is_ok()
+        && cap::issue_to(
+            driver,
+            gpu::POOL,
+            cap::Object::Pool(AtomicU64::new(gpu::POOL_PAGES)),
+            Rights::READ_WRITE,
+        )
+        .is_ok();
     if let Some(scratch) = scratch {
         let minted = cap::mint(0, GPU_SCRATCH, cap::Object::Memory(memory::hold(scratch)), Rights::ALL);
         let given = minted.and_then(|_| cap::grant(driver, GPU_SCRATCH, gpu::SCRATCH, Rights::READ_WRITE));
@@ -4716,7 +4749,7 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
             bars += 1;
         }
     }
-    let expected = 7 + bars + line.map_or(0, |_| 1) + scratch.map_or(0, |_| 1);
+    let expected = 8 + bars + line.map_or(0, |_| 1) + scratch.map_or(0, |_| 1);
     gpu_check(
         "the driver holds its device, its memory, and nothing else",
         granted && cap::slots_used(driver) == Some(expected),
@@ -4732,6 +4765,7 @@ fn start_gpu() -> Option<remote::RemoteRenderer> {
             );
             gpu_check("the driver set the device up and reported a mode", true);
             *GPU.lock() = Some(Gpu { screen, line });
+            gpu3d::start(GPU_ENDPOINT, grants::task_id());
             Some(renderer)
         }
         Err(error) => {

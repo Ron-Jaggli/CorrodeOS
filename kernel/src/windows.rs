@@ -49,12 +49,6 @@ pub struct Window {
     title: [u8; 8],
     /// What it says after the title: the program's to set, any time.
     subtitle: [u8; 24],
-    /// Which of the open windows with its title it is, from 1, given when
-    /// it opens and kept until it closes: the second terminal is shown as
-    /// "Terminal 2" and stays that when the first one goes. Display only;
-    /// `title` is what the program sent and what everything matches on.
-    /// 0 for windows that are not listed (docked, popovers, covers).
-    ordinal: u16,
     /// The task that asked for it. When it finishes, the window goes.
     owner: usize,
     /// Its program closed it (`window::DESTROY`) and went on: it goes now.
@@ -168,24 +162,8 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         );
     }
     let surface = surface::create_with_room(width, height, room)?;
-    // Its number among the open windows with its title: the smallest one
-    // none of them has. Which windows are open is asked of the tasks before
-    // taking the table's lock; any window made since then counts as open.
-    let listed = !docked && !popover && !cover;
-    let (seen, mut taken) = if listed { numbers_taken(title) } else { (0, Vec::new()) };
     let index = without_interrupts(|| {
         let mut table = TABLE.lock();
-        let ordinal = if listed {
-            taken.extend(
-                table[seen.min(table.len())..]
-                    .iter()
-                    .filter(|window| window.title == title && window.ordinal != 0)
-                    .map(|window| window.ordinal),
-            );
-            (1..).find(|n| !taken.contains(n)).unwrap_or(1)
-        } else {
-            0
-        };
         table.push(Window {
             surface,
             width,
@@ -200,7 +178,6 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
             // Printable ASCII only: a title is drawn, never interpreted.
             title,
             subtitle: [0; 24],
-            ordinal,
             owner,
             closed: false,
             events: VecDeque::new(),
@@ -208,41 +185,8 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
         });
         table.len() - 1
     });
-    // Not given to the painter yet: [`announce`] does that once the window
-    // server has issued the painter's capability to its surface, which the
-    // painter needs to show it.
-    if listed {
-        crate::println!("desktop    : window {index} is shown as {:?}", display_title(index));
-    }
-    Some(index)
-}
-
-/// Give window `index` to the painter to show and place. Called by the
-/// window server after it has issued the painter's capability to the
-/// window's surface: before that, the painter would find the slot empty
-/// and could not show it (seen under `GPU=virtio`, PROGRESS 118).
-pub fn announce(index: usize) {
     without_interrupts(|| NEW.lock().push(index));
-}
-
-/// The numbers the open windows titled `title` have, and how many windows
-/// the table held when it was asked.
-fn numbers_taken(title: [u8; 8]) -> (usize, Vec<u16>) {
-    let (seen, candidates): (usize, Vec<(u16, usize)>) = without_interrupts(|| {
-        let table = TABLE.lock();
-        let candidates = table
-            .iter()
-            .filter(|window| window.title == title && window.ordinal != 0)
-            .map(|window| (window.ordinal, window.owner))
-            .collect();
-        (table.len(), candidates)
-    });
-    let taken = candidates
-        .into_iter()
-        .filter(|(_, owner)| !matches!(task::state_of(*owner), Some(State::Finished) | None))
-        .map(|(ordinal, _)| ordinal)
-        .collect();
-    (seen, taken)
+    Some(index)
 }
 
 /// The live windows titled `title` (8 bytes, as stored), oldest first.
@@ -312,19 +256,6 @@ pub fn raise_titled(title: u64, which: usize) -> bool {
     true
 }
 
-/// Ask the painter to bring window `index` forward. Whether it is one
-/// that can be: open, and not docked.
-pub fn raise(index: usize) -> bool {
-    let live = without_interrupts(|| TABLE.lock().get(index).map(|window| (window.docked, window.owner)));
-    match live {
-        Some((false, owner)) if task::state_of(owner) != Some(State::Finished) => {
-            without_interrupts(|| RAISED.lock().push(index));
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Windows to bring forward, for the painter.
 pub fn take_raised() -> Vec<usize> {
     without_interrupts(|| core::mem::take(&mut *RAISED.lock()))
@@ -367,7 +298,7 @@ pub fn take_retitled() -> Vec<usize> {
 /// What a window's title bar shows: its title, and its subtitle if it has
 /// one.
 pub fn caption(index: usize) -> alloc::string::String {
-    let mut caption = display_title(index);
+    let mut caption = title(index);
     let subtitle = without_interrupts(|| TABLE.lock().get(index).map(|window| window.subtitle));
     let subtitle: alloc::string::String = subtitle
         .unwrap_or([0; 24])
@@ -396,6 +327,11 @@ pub fn shape(index: usize) -> Option<(usize, u32, u32, bool)> {
     })
 }
 
+/// The surface backing window `index`, if it exists.
+pub fn surface_of(index: usize) -> Option<usize> {
+    shape(index).map(|(surface, ..)| surface)
+}
+
 /// What a window's title bar says.
 pub fn title(index: usize) -> alloc::string::String {
     let title = without_interrupts(|| TABLE.lock().get(index).map(|window| window.title));
@@ -405,18 +341,6 @@ pub fn title(index: usize) -> alloc::string::String {
         .take_while(|byte| **byte != 0)
         .map(|byte| *byte as char)
         .collect()
-}
-
-/// What the person sees as a window's title: its title, and its number
-/// after it if another window with that title was open when it opened
-/// ("Terminal 2"). The program's own title is unchanged.
-pub fn display_title(index: usize) -> alloc::string::String {
-    let mut shown = title(index);
-    let ordinal = without_interrupts(|| TABLE.lock().get(index).map_or(0, |window| window.ordinal));
-    if ordinal > 1 && !shown.is_empty() {
-        shown.push_str(&alloc::format!(" {ordinal}"));
-    }
-    shown
 }
 
 /// The title of the first window `owner` opened, if it has one.
@@ -448,6 +372,7 @@ pub fn close_titled(title: u64) -> usize {
     asked
 }
 
+/// Whether a window is a popover: no title bar, under the menu bar.
 /// Whether a window asked to be told where the pointer moves over it.
 pub fn wants_motion(index: usize) -> bool {
     without_interrupts(|| TABLE.lock().get(index).is_some_and(|window| window.pointer))
@@ -476,7 +401,6 @@ pub fn push_motion(index: usize, words: [u64; 4]) {
     }
 }
 
-/// Whether a window is a popover: no title bar, under the menu bar.
 pub fn popover(index: usize) -> bool {
     without_interrupts(|| TABLE.lock().get(index).is_some_and(|window| window.popover))
 }
@@ -545,7 +469,11 @@ pub fn translucent(index: usize) -> bool {
 /// finished task, and nothing reclaims those yet.
 pub fn abandoned(index: usize) -> bool {
     let (owner, closed) = without_interrupts(|| {
-        TABLE.lock().get(index).map(|window| (Some(window.owner), window.closed)).unwrap_or((None, false))
+        TABLE
+            .lock()
+            .get(index)
+            .map(|window| (Some(window.owner), window.closed))
+            .unwrap_or((None, false))
     });
     closed || owner.is_some_and(|owner| task::state_of(owner) == Some(State::Finished))
 }
@@ -556,7 +484,12 @@ pub fn close(owner: usize, index: usize) -> bool {
     without_interrupts(|| {
         let mut table = TABLE.lock();
         match table.get_mut(index) {
-            Some(window) if window.owner == owner && !window.closed && !window.docked && !window.cover => {
+            Some(window)
+                if window.owner == owner
+                    && !window.closed
+                    && !window.docked
+                    && !window.cover =>
+            {
                 window.closed = true;
                 true
             }

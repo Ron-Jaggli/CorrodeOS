@@ -77,6 +77,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corrode-gpu3d"
+version = "0.0.1"
+dependencies = [
+ "corrode-abi",
+]
+
+[[package]]
+name = "corrode-gpu3d-test"
+version = "0.0.1"
+dependencies = [
+ "corrode-gpu3d",
+ "corrode-rt",
+]
+
+[[package]]
 name = "corrode-heap"
 version = "0.0.1"
 
@@ -246,6 +261,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "corrode-venus"
+version = "0.0.1"
+
+[[package]]
 name = "corrode-view"
 version = "0.0.1"
 dependencies = [
@@ -272,9 +291,11 @@ dependencies = [
 name = "corrode-virtio-gpu"
 version = "0.0.1"
 dependencies = [
+ "corrode-gpu3d",
  "corrode-render",
  "corrode-rt",
  "corrode-theme",
+ "corrode-venus",
  "corrode-virtio",
 ]
 

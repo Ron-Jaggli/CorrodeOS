@@ -1807,3 +1807,61 @@ pub unsafe extern "win64" fn union_rect(out: *mut Rect, a: *const Rect, b: *cons
         (!r.is_empty()) as Bool
     }
 }
+
+/// Ensure desktop window backing `hwnd` is open and return its `Window`
+/// capability slot (`verdigris::WINDOW + index`).
+pub(crate) fn window_slot(hwnd: Hwnd) -> Option<usize> {
+    if !ensure_open(hwnd) {
+        return None;
+    }
+    win(hwnd).and_then(|w| w.open.map(|(slot, _)| slot))
+}
+
+/// Current pixel size of `hwnd`, opening it on the window server if needed.
+pub(crate) fn window_size(hwnd: Hwnd) -> Option<(u32, u32)> {
+    let _ = ensure_open(hwnd);
+    win(hwnd).map(|w| (w.width.max(1) as u32, w.height.max(1) as u32))
+}
+
+/// Last known desktop screen resolution.
+pub(crate) fn screen_size() -> (u32, u32) {
+    let g = gui();
+    (g.screen.0.max(1) as u32, g.screen.1.max(1) as u32)
+}
+
+/// Software-fallback presentation: convert RGBA8 pixels into the window's
+/// `0x00RRGGBB` mapped surface and commit to the compositor.
+pub(crate) fn present_rgba(hwnd: Hwnd, width: u32, height: u32, rgba: &[u8]) {
+    if !ensure_open(hwnd) {
+        return;
+    }
+    let Some(w) = win(hwnd) else {
+        return;
+    };
+    let Some((slot, _)) = w.open else {
+        return;
+    };
+    if w.surf.base.is_null() || w.surf.width <= 0 || w.surf.height <= 0 {
+        return;
+    }
+    let copy_w = width.min(w.surf.width as u32);
+    let copy_h = height.min(w.surf.height as u32);
+    if copy_w == 0 || copy_h == 0 || rgba.len() < (width as usize * height as usize * 4) {
+        return;
+    }
+    for y in 0..copy_h as usize {
+        for x in 0..copy_w as usize {
+            let s = (y * width as usize + x) * 4;
+            let xrgb =
+                ((rgba[s] as u32) << 16) | ((rgba[s + 1] as u32) << 8) | (rgba[s + 2] as u32);
+            // SAFETY: `(x, y)` is within `0..copy_w` x `0..copy_h` inside `w.surf`.
+            unsafe {
+                w.surf
+                    .base
+                    .offset(y as isize * w.surf.stride + x as isize)
+                    .write_volatile(xrgb);
+            }
+        }
+    }
+    let _ = corrode_rt::commit(slot, 0, 0, copy_w, copy_h);
+}

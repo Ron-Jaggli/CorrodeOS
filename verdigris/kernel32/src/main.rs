@@ -124,11 +124,14 @@ static PAGE_AT: AtomicUsize = AtomicUsize::new(0);
 
 /// The command line: UTF-16, ending in a zero.
 struct CommandLine(UnsafeCell<[u16; 2048]>);
+struct CommandLineA(UnsafeCell<[u8; 2048]>);
 
 // SAFETY: one thread (see `Pending`).
 unsafe impl Sync for CommandLine {}
+unsafe impl Sync for CommandLineA {}
 
 static COMMAND_LINE: CommandLine = CommandLine(UnsafeCell::new([0; 2048]));
+static COMMAND_LINE_A: CommandLineA = CommandLineA(UnsafeCell::new([0; 2048]));
 
 /// The page shared with the view, mapped the first time it is needed. Its
 /// first use takes the command line out of it, before anything is written.
@@ -534,6 +537,9 @@ extern "win64" fn close_handle(handle: isize) -> i32 {
     if let Some(closed) = process::close_semaphore(handle) {
         return closed;
     }
+    if let Some(closed) = process::close_event(handle) {
+        return closed;
+    }
     let Some(file) = file_of(handle) else {
         return fail(ERROR_INVALID_HANDLE, 0);
     };
@@ -553,6 +559,29 @@ const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 pub(crate) extern "win64" fn get_command_line_w() -> *const u16 {
     let _ = page();
     COMMAND_LINE.0.get().cast::<u16>()
+}
+
+extern "win64" fn get_command_line_a() -> *const u8 {
+    let _ = page();
+    // SAFETY: one thread; fills `COMMAND_LINE_A` from UTF-16 `COMMAND_LINE`.
+    unsafe {
+        let wide = &*COMMAND_LINE.0.get();
+        let out = &mut *COMMAND_LINE_A.0.get();
+        let len = wide.iter().position(|u| *u == 0).unwrap_or(wide.len());
+        let mut at = 0usize;
+        for ch in char::decode_utf16(wide[..len].iter().copied()) {
+            let c = ch.unwrap_or('?');
+            let mut buf = [0u8; 4];
+            let s = c.encode_utf8(&mut buf).as_bytes();
+            if at + s.len() >= out.len() {
+                break;
+            }
+            out[at..at + s.len()].copy_from_slice(s);
+            at += s.len();
+        }
+        out[at] = 0;
+        out.as_ptr()
+    }
 }
 
 /// The handle for standard input, output or error.
@@ -734,7 +763,7 @@ const fn gdi32(name: &[u8], function: *const ()) -> Export {
     export_from(b"gdi32.dll", name, function)
 }
 
-const EXPORT_COUNT: usize = 298;
+const EXPORT_COUNT: usize = 303;
 
 /// What Verdigris's DLLs offer, at `KERNEL32_BASE` (see `kernel32.ld`):
 /// kernel32's functions, msvcrt's functions and variables, and the start
@@ -763,6 +792,11 @@ static EXPORTS: Table<EXPORT_COUNT> = Table {
         export(b"SetCurrentDirectoryW", set_current_directory_w as *const ()),
         export(b"GetFullPathNameW", get_full_path_name_w as *const ()),
         export(b"GetCommandLineW", get_command_line_w as *const ()),
+        export(b"GetCommandLineA", get_command_line_a as *const ()),
+        export(b"CreateEventW", process::create_event_w as *const ()),
+        export(b"CreateEventA", process::create_event_a as *const ()),
+        export(b"SetEvent", process::set_event as *const ()),
+        export(b"ResetEvent", process::reset_event as *const ()),
         export(b"GetProcessHeap", process::get_process_heap as *const ()),
         export(b"HeapAlloc", process::heap_alloc as *const ()),
         export(b"HeapFree", process::heap_free as *const ()),

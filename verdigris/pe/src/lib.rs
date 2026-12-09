@@ -656,22 +656,6 @@ impl<'a> Pe<'a> {
         result
     }
 
-    /// Every import `resolve` has no address for, to `each`, in the order
-    /// the file names them: what [`Pe::bind`] would refuse the program for,
-    /// all of it rather than the first. Verdigris has no stubs, so each one
-    /// alone is enough to refuse it.
-    pub fn each_unresolved(
-        &self,
-        mut resolve: impl FnMut(&[u8], &[u8]) -> Option<u64>,
-        mut each: impl FnMut(Import<'a>),
-    ) {
-        self.each_import(|import| {
-            if resolve(import.dll, import.name).is_none() {
-                each(import);
-            }
-        });
-    }
-
     /// Where it is loaded: its preferred base, or where it was moved to.
     pub fn base(&self) -> u64 {
         self.base
@@ -724,11 +708,20 @@ impl<'a> Pe<'a> {
     }
 
     /// Whether the program says it has windows (the GUI subsystem), not a
-    /// console. It is the program's word: a console program may open
-    /// windows no more than a GUI one may, for what it can open is what
-    /// the kernel hands it.
+    /// console.
     pub fn is_gui(&self) -> bool {
         self.subsystem == 2
+    }
+
+    /// Whether any imported DLL matches one of `dlls` (ASCII case-insensitive).
+    pub fn imports_any_dll(&self, dlls: &[&[u8]]) -> bool {
+        let mut found = false;
+        self.each_import(|import| {
+            if !found && dlls.iter().any(|d| import.dll.eq_ignore_ascii_case(d)) {
+                found = true;
+            }
+        });
+        found
     }
 
     /// Where execution starts.

@@ -31,6 +31,9 @@ pub const WRITABLE: u64 = 1 << 1;
 /// USER interior entry is still kernel-only, because both have to agree.
 pub const USER: u64 = 1 << 2;
 pub const WRITE_THROUGH: u64 = 1 << 3;
+/// Selects PAT entry 1 (Write-Combining when `IA32_PAT` sets PA1=WC).
+/// `NO_CACHE | WRITE_THROUGH` selects PA3 (Uncached).
+pub const WRITE_COMBINING: u64 = WRITE_THROUGH;
 pub const NO_CACHE: u64 = 1 << 4;
 pub const HUGE: u64 = 1 << 7;
 pub const GLOBAL: u64 = 1 << 8;

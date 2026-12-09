@@ -244,6 +244,9 @@ pub mod grants {
     /// The network: a send-only endpoint to the network service
     /// ([`super::net`]), if there is one.
     pub const NET: u64 = 5;
+    /// Hardware 3D GPU acceleration: a send-only endpoint to the 3D GPU
+    /// service ([`super::gpu3d`]), if a capable GPU driver is running.
+    pub const GPU3D: u64 = 6;
     /// Statuses, in word 0 of the answer.
     ///
     /// The person clicked Allow, and the capability is in its slot.
@@ -265,6 +268,9 @@ pub mod grants {
     pub const UNKNOWN: u64 = 7;
     /// There is no network card to reach: nothing was asked, nothing given.
     pub const NO_NETWORK: u64 = 8;
+    /// There is no hardware 3D GPU service running: nothing was asked,
+    /// nothing given.
+    pub const NO_GPU3D: u64 = 9;
 }
 
 /// What every desktop program is handed, in the same slots, and what it may
@@ -319,6 +325,8 @@ pub mod app {
     /// A send-only endpoint to the network service (`ifconfig`, `ping`,
     /// `nslookup`, `fetch`).
     pub const GRANTED_NET: usize = 16;
+    /// A send-only endpoint to the hardware 3D GPU service ([`super::gpu3d`]).
+    pub const GRANTED_GPU3D: usize = 17;
 
     /// Pages in each program's pool.
     pub const POOL_PAGES: u64 = 256;
@@ -677,19 +685,23 @@ pub mod verdigris {
     /// Memory to buy its heap from (`malloc`, `HeapAlloc`): a budget of
     /// [`POOL_PAGES`], taken only as the heap grows.
     pub const POOL: usize = 3;
-    pub const POOL_PAGES: u64 = 4096;
+    pub const POOL_PAGES: u64 = 8192;
     /// Where each piece of the heap's memory goes, from this slot up to
     /// `HEAP + HEAP_PIECES - 1`.
     pub const HEAP: usize = 4;
     pub const HEAP_PIECES: usize = 8;
-    /// For a program of the GUI subsystem only: a send-only endpoint to the
-    /// window server, as every desktop program holds
-    /// ([`app::WINDOWS`](super::app::WINDOWS)). A console program has none.
+    /// For a GUI or 3D program: a send-only endpoint to the window server
+    /// ([`app::WINDOWS`](super::app::WINDOWS)).
     pub const WINDOWS: usize = 12;
     /// Where its windows' capabilities go, one slot each, from here up: the
     /// most top-level windows a program may have open at once.
     pub const WINDOW: usize = 13;
     pub const WINDOW_SLOTS: usize = 4;
+    /// Hardware 3D broker endpoint (send-only), granted when a PE imports
+    /// Direct3D/DXGI and `gpu3d` is active.
+    pub const GPU3D: usize = 17;
+    /// Staging/command shared memory slot allocated from [`POOL`] for `GPU3D`.
+    pub const GPU3D_SHMEM: usize = 18;
 
     /// The thread environment block, two pages, read through `gs` as on
     /// Windows (`gs:[0x30]` is its own address). The kernel writes its
@@ -929,6 +941,86 @@ pub mod store {
     pub const WRITE: u64 = 93;
 }
 
+pub mod gpu {
+    /// Where the driver's capabilities are.
+    ///
+    /// The endpoint the kernel calls, receive-only.
+    pub const SERVE: usize = 0;
+    pub const LOG: usize = 1;
+    pub const DEVICE: usize = 2;
+    pub const IRQ: usize = 3;
+    /// Memory for queues and requests: [`QUEUE_PAGES`] pages.
+    pub const QUEUE: usize = 4;
+    /// Memory for the pixels the device scans out.
+    pub const SCREEN: usize = 5;
+    /// Memory the kernel writes commands into: [`SHARED_PAGES`] pages.
+    pub const SHARED: usize = 6;
+    /// Memory for the mask atlas.
+    pub const ATLAS: usize = 7;
+    /// The device's memory BARs: BAR `n` is at `BARS + n`, if it has one.
+    pub const BARS: usize = 8;
+    /// Where the capability to answer a call lands.
+    pub const REPLY: usize = 14;
+    /// Memory for the glass's scratch and the wallpaper's pixels:
+    /// [`SCRATCH_PAGES`] pages. Optional: without it, glass is a plain veil
+    /// and there is no wallpaper.
+    pub const SCRATCH: usize = 15;
+    /// Where the `n`th surface the kernel hands over lands: one slot for
+    /// each of the renderer's surfaces, 16 up to 47.
+    pub const SURFACES: usize = 16;
+    /// Optional memory pool for 3D acceleration (Venus/command contexts).
+    pub const POOL: usize = 48;
+    /// Where the driver's heap pages are mapped from `POOL`.
+    pub const HEAP: usize = 49;
+    /// Scratch slot for receiving capabilities transferred in IPC calls
+    /// (2D surfaces and `gpu3d` client shmem / target surfaces).
+    pub const INCOMING: usize = 50;
+    /// First slot holding a `gpu3d` client's shared command/staging memory.
+    pub const CTX_SHMEM_BASE: usize = 52;
+    pub const MAX_CTXS: usize = 8;
+
+    pub const QUEUE_PAGES: usize = 16;
+    pub const SHARED_PAGES: usize = 64;
+    pub const POOL_PAGES: u64 = 1024;
+    pub const HEAP_PAGES: usize = 512;
+    /// Enough for 1920 by 1080.
+    pub const SCREEN_PAGES: usize = 2048;
+    pub const ATLAS_WIDTH: u32 = 1024;
+    /// Rows 512 to 767 are the dock's icons drawn at their magnified size,
+    /// and the 256 below them more windows' titles.
+    pub const ATLAS_HEIGHT: u32 = 1024;
+    /// Three screens for the glass, a little for its line buffer, and one
+    /// for the wallpaper.
+    pub const SCRATCH_PAGES: usize = 4 * SCREEN_PAGES + 4;
+
+    /// Labels of the kernel's calls. The answer's label is zero for done,
+    /// or an error code.
+    ///
+    /// Set up the device. Answered with width, height, pitch, and how many
+    /// displays the device has.
+    pub const INIT: u64 = 1;
+    /// A surface is attached to this call; word 0 is its number.
+    pub const SURFACE: u64 = 2;
+    /// Word 0 command records are in shared memory, in the format of
+    /// `corrode_render::wire`.
+    pub const SUBMIT: u64 = 3;
+    /// Coverage for the mask atlas is in shared memory; the words are the
+    /// rectangle it goes in: x, y, width, height.
+    pub const UPLOAD: u64 = 4;
+    /// Word 0 rectangles are in shared memory: show them.
+    pub const PRESENT: u64 = 5;
+    /// Paint the wallpaper of the theme in the four words, and show it as
+    /// the renderer's last surface. Needs [`SCRATCH`].
+    pub const WALLPAPER: u64 = 6;
+    /// Stop showing surface word 0 and let go of its capability: its
+    /// window has closed, and the kernel will retire it.
+    pub const FORGET: u64 = 7;
+
+    /// The PCI identity of a modern virtio GPU.
+    pub const VIRTIO_VENDOR: u16 = 0x1af4;
+    pub const VIRTIO_GPU: u16 = 0x1050;
+}
+
 /// The network: a driver for a virtio network card with a small TCP/IP
 /// stack in it (`corrode-netstack`), in ring 3. It holds its card, its
 /// queue memory, a heap, an endpoint to be called on and a log, and nothing
@@ -1012,74 +1104,6 @@ pub mod net {
     pub const BAD_RESPONSE: u64 = 8;
 }
 
-pub mod gpu {
-    /// Where the driver's capabilities are.
-    ///
-    /// The endpoint the kernel calls, receive-only.
-    pub const SERVE: usize = 0;
-    pub const LOG: usize = 1;
-    pub const DEVICE: usize = 2;
-    pub const IRQ: usize = 3;
-    /// Memory for queues and requests: [`QUEUE_PAGES`] pages.
-    pub const QUEUE: usize = 4;
-    /// Memory for the pixels the device scans out.
-    pub const SCREEN: usize = 5;
-    /// Memory the kernel writes commands into: [`SHARED_PAGES`] pages.
-    pub const SHARED: usize = 6;
-    /// Memory for the mask atlas.
-    pub const ATLAS: usize = 7;
-    /// The device's memory BARs: BAR `n` is at `BARS + n`, if it has one.
-    pub const BARS: usize = 8;
-    /// Where the capability to answer a call lands.
-    pub const REPLY: usize = 14;
-    /// Memory for the glass's scratch and the wallpaper's pixels:
-    /// [`SCRATCH_PAGES`] pages. Optional: without it, glass is a plain veil
-    /// and there is no wallpaper.
-    pub const SCRATCH: usize = 15;
-    /// Where the `n`th surface the kernel hands over lands: one slot for
-    /// each of the renderer's surfaces, 16 up to 47.
-    pub const SURFACES: usize = 16;
-
-    pub const QUEUE_PAGES: usize = 16;
-    pub const SHARED_PAGES: usize = 64;
-    /// Enough for 1920 by 1080.
-    pub const SCREEN_PAGES: usize = 2048;
-    pub const ATLAS_WIDTH: u32 = 1024;
-    /// Rows 512 to 767 are the dock's icons drawn at their magnified size,
-    /// and the 256 below them more windows' titles.
-    pub const ATLAS_HEIGHT: u32 = 1024;
-    /// Three screens for the glass, a little for its line buffer, and one
-    /// for the wallpaper.
-    pub const SCRATCH_PAGES: usize = 4 * SCREEN_PAGES + 4;
-
-    /// Labels of the kernel's calls. The answer's label is zero for done,
-    /// or an error code.
-    ///
-    /// Set up the device. Answered with width, height, pitch, and how many
-    /// displays the device has.
-    pub const INIT: u64 = 1;
-    /// A surface is attached to this call; word 0 is its number.
-    pub const SURFACE: u64 = 2;
-    /// Word 0 command records are in shared memory, in the format of
-    /// `corrode_render::wire`.
-    pub const SUBMIT: u64 = 3;
-    /// Coverage for the mask atlas is in shared memory; the words are the
-    /// rectangle it goes in: x, y, width, height.
-    pub const UPLOAD: u64 = 4;
-    /// Word 0 rectangles are in shared memory: show them.
-    pub const PRESENT: u64 = 5;
-    /// Paint the wallpaper of the theme in the four words, and show it as
-    /// the renderer's last surface. Needs [`SCRATCH`].
-    pub const WALLPAPER: u64 = 6;
-    /// Stop showing surface word 0 and let go of its capability: its
-    /// window has closed, and the kernel will retire it.
-    pub const FORGET: u64 = 7;
-
-    /// The PCI identity of a modern virtio GPU.
-    pub const VIRTIO_VENDOR: u16 = 0x1af4;
-    pub const VIRTIO_GPU: u16 = 0x1050;
-}
-
 /// The NVIDIA driver's first stage: look, change nothing.
 pub mod nvidia {
     pub const REPORT: usize = 0;
@@ -1112,4 +1136,84 @@ pub mod nvidia {
     pub const LABEL_DONE: u64 = 43;
 
     pub const VENDOR: u16 = 0x10de;
+}
+
+/// Driver-agnostic hardware 3D acceleration ABI (`docs/GPU3D_ABI.md`).
+///
+/// Any GPU driver with 3D acceleration (`user/virtio-gpu` via VirtIO-GPU Venus,
+/// or a native `user/nvidia` driver) implements this exact endpoint contract
+/// behind a capability-gated kernel broker. Clients talk to `SERVICE` using
+/// shared memory (`SYS_ALLOC` + `SYS_MAP`) and wire command streams defined by
+/// `corrode-gpu3d`; shaders are passed strictly as SPIR-V data bytes.
+pub mod gpu3d {
+    /// Default capability slots for standalone 3D test/client programs.
+    pub const SERVICE: usize = 0;
+    pub const POOL: usize = 1;
+    pub const LOG: usize = 2;
+    pub const HEAP: usize = 3;
+    pub const SHMEM: usize = 4;
+    pub const SURFACE: usize = 5;
+
+    /// IPC message labels on the `gpu3d` endpoint.
+    ///
+    /// Open a per-client 3D context. Transfers a `MEMORY` capability (`READ | WRITE`)
+    /// for the command/staging shared memory. `words = [shmem_bytes, flags, 0, 0]`.
+    /// Reply: `label = STATUS_OK`, `words = [status, ctx_id, max_frames_in_flight, mapped_bytes]`.
+    pub const OPEN_CTX: u64 = 140;
+    /// Query adapter capabilities and identity. `words = [ctx_id, part_or_offset, 0, 0]`.
+    /// When `ctx_id == 0`:
+    /// - `part == 0`: `[status, caps_mask, vram_mib, name_len]`
+    /// - `part == 1`: adapter name bytes `0..32` little-endian NUL-padded in `words[0..4]`
+    /// - `part == 2`: adapter name bytes `32..64` little-endian NUL-padded in `words[0..4]`
+    /// When `ctx_id != 0`: writes an 84-byte `AdapterCaps` record into the context's
+    /// shared memory at `part_or_offset` and answers `[status, caps_mask, vram_mib, name_len]`.
+    pub const QUERY_CAPS: u64 = 141;
+    /// Submit a wire command stream from the context's shared memory.
+    /// `words = [ctx_id, cmd_offset, cmd_len, fence_id]`.
+    /// Reply: `words = [status, fence_id, failed_cmd_index, detail]`.
+    pub const SUBMIT: u64 = 142;
+    /// Wait for a submitted fence ID to retire.
+    /// `words = [ctx_id, fence_id, timeout_ns, 0]`.
+    /// Reply: `words = [status, fence_id, 0, 0]`.
+    pub const WAIT_FENCE: u64 = 143;
+    /// Present a rendered texture onto a target `SURFACE` or `WINDOW` capability
+    /// transferred with the call.
+    /// `words = [ctx_id, tex_id, fence_id, flags]`.
+    /// Reply: `words = [status, width, height, 0]`.
+    pub const PRESENT_SURFACE: u64 = 144;
+    /// Destroy a client 3D context and release all associated GPU resources.
+    /// `words = [ctx_id, 0, 0, 0]`.
+    /// Reply: `words = [status, 0, 0, 0]`.
+    pub const CLOSE_CTX: u64 = 145;
+
+    /// Tiered capability bits returned by `QUERY_CAPS`. Drivers may implement
+    /// tiers incrementally (e.g. `user/nvidia` bringing up clear/present first).
+    pub const CAP_CLEAR_PRESENT: u64 = 1 << 0;
+    pub const CAP_COPY_DMA: u64 = 1 << 1;
+    pub const CAP_DRAW_3D: u64 = 1 << 2;
+    pub const CAP_COMPUTE: u64 = 1 << 3;
+
+    /// Flag on `PRESENT_SURFACE`: call `SYS_COMMIT` on the target surface/window
+    /// after copying pixels into it.
+    pub const PRESENT_FLAG_COMMIT: u64 = 1 << 0;
+    /// Sentinel surface slot in wire `Present` meaning the driver's scanout.
+    pub const FULLSCREEN_SURFACE_SLOT: u32 = u32::MAX;
+
+    pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
+    pub const ADAPTER_NAME_MAX: usize = 64;
+    pub const DEFAULT_SHMEM_PAGES: usize = 512;
+
+    /// Reply status codes in `word 0` of `gpu3d` answers.
+    pub mod status {
+        pub const OK: u64 = 0;
+        pub const UNSUPPORTED: u64 = 1;
+        pub const INVALID: u64 = 2;
+        pub const NO_MEMORY: u64 = 3;
+        pub const BAD_CTX: u64 = 4;
+        pub const BAD_RESOURCE: u64 = 5;
+        pub const TIMEOUT: u64 = 6;
+        pub const DEVICE_LOST: u64 = 7;
+        pub const BUSY: u64 = 8;
+        pub const TOO_MANY_CTXS: u64 = 9;
+    }
 }

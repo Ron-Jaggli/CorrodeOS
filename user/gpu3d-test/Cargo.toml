@@ -1,0 +1,15 @@
+[package]
+name = "corrode-gpu3d-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gpu3d-test"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+corrode-rt = { path = "../rt" }
+corrode-gpu3d = { path = "../../gpu3d" }
