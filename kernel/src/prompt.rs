@@ -303,7 +303,7 @@ impl Prompt {
         let mut dim = Layer::solid(Rect::new(0, 0, screen.width, screen.height), Color::BLACK);
         dim.opacity = Animation::rest(Fx::from_int(150));
         add(scene, dim)?;
-        add(scene, crate::input::pane(card, 18, theme))?;
+        add(scene, crate::input::pane(card, crate::input::card_radius(theme), theme))?;
         let text = |scene: &mut Scene<N>, add: &mut dyn FnMut(&mut Scene<N>, Layer) -> Option<()>, t: Text, x: i32, y: i32, color: Color, opacity: i32| {
             let mut layer = Layer::mask(x, y, t.src, color);
             layer.width = Animation::rest(Fx::from_int(t.width as i32));
@@ -383,12 +383,10 @@ impl Prompt {
         (now >= self.deadline).then_some(Decision::TimedOut)
     }
 
-    /// Take the prompt down, and say which atlas slots to give back.
-    pub fn close<const N: usize>(self, scene: &mut Scene<N>) -> [usize; 6] {
-        for id in self.layers {
-            scene.remove(id);
-        }
-        self.slots
+    /// The prompt's layers and the atlas slots it drew from, for whoever
+    /// takes it down to remove once it has faded and give back then.
+    pub fn into_parts(self) -> (Vec<LayerId>, [usize; 6]) {
+        (self.layers, self.slots)
     }
 }
 

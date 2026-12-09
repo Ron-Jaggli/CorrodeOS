@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 
 use corrode_abi::{launcher, ps2, window};
 use corrode_render::anim::{Animation, Ease, Fx, Spring};
+use corrode_render::motion::{Motion, Name, WINDOW_ZOOM};
 use corrode_render::scene::{Layer, LayerId, Scene};
 use corrode_render::{Color, Rect, Renderer};
 use corrode_text::{Coverage, Style};
@@ -384,9 +385,6 @@ fn resize_arrow(cursor: Cursor, grow: i32) -> Vec<u8> {
     coverage
 }
 
-/// How long a closed window takes to fade out.
-const CLOSING_MS: u32 = 180;
-
 /// Ask the launcher for `program`.
 fn launch(program: u64) {
     let answer = crate::ipc::call(
@@ -420,10 +418,109 @@ struct Fading {
     on_top: bool,
 }
 
+/// How far below its place the search field starts, to rise into it.
+const SPOTLIGHT_LIFT: i32 = 8;
+/// And the permission prompt.
+const PROMPT_LIFT: i32 = 14;
+
 /// Where a popover's top edge hangs: just under the menu bar.
 const POPOVER_TOP: i32 = 28 + 6;
-/// How large, in percent, a window starts as it zooms in to open.
-const ZOOM_FROM: i32 = 90;
+/// How far above its place a popover starts, to drop from the menu bar.
+const POPOVER_DROP: i32 = 10;
+
+/// Where `place`, `size` ends up when scaled to `percent` about `from`, then
+/// carried so that `from` is at `to`. A layer that `grows` scales; a stencil,
+/// which is cut from the atlas at its own size, only has its middle carried
+/// to where it would be.
+fn zoomed(place: i32, size: i32, from: i32, to: i32, grows: bool, percent: i32) -> (i32, i32) {
+    match grows {
+        true => (to + (place - from) * percent / 100, size * percent / 100),
+        false => (to + (place + size / 2 - from) * percent / 100 - size / 2, size),
+    }
+}
+
+/// A panel put away, still on the glass while it fades.
+struct Leaving {
+    layers: Vec<LayerId>,
+    /// When the last of its formulas ends: nothing is painted after.
+    until: u64,
+    /// Atlas slots to give back once it is gone, not before: the stencils
+    /// are still being drawn from.
+    slots: Vec<usize>,
+}
+
+/// Bring `ids` up together: each fades from nothing to the opacity it was
+/// given, and rises from `lift` pixels below its place on `rise`.
+fn appear<const N: usize>(
+    scene: &mut Scene<N>,
+    ids: impl Iterator<Item = LayerId>,
+    fade: Motion,
+    rise: Motion,
+    lift: i32,
+    now: u64,
+) {
+    for id in ids {
+        let Some(layer) = scene.layer_mut(id) else {
+            continue;
+        };
+        layer.opacity = fade.play(now, Fx::ZERO, layer.opacity.target());
+        if lift != 0 {
+            let place = layer.y.target();
+            layer.y = rise.play(now, Fx::from_int(place.round() + lift), place);
+        }
+    }
+}
+
+/// Whether a layer is scaled when its window is, or only moved: stencils are
+/// cut from the atlas at their own size.
+fn grows(layer: &Layer) -> bool {
+    use corrode_render::scene::Content;
+    !matches!(layer.content, Content::Mask { .. } | Content::ScaledMask { .. })
+}
+
+/// Send `ids` away: each shrinks to `percent` about `from` and is carried so
+/// that `from` ends at `to`, on `geometry`, while its opacity goes to nothing
+/// on `fade`. Whatever they were doing, they carry on from -- a spring is
+/// re-aimed, so a window that was still arriving bends into leaving. Returns
+/// when the last of it stops.
+fn leave<const N: usize>(
+    scene: &mut Scene<N>,
+    ids: &[LayerId],
+    shrink: bool,
+    from: (i32, i32),
+    to: (i32, i32),
+    percent: i32,
+    geometry: Motion,
+    fade: Motion,
+    now: u64,
+) -> u64 {
+    let mut until = now;
+    for id in ids {
+        let Some(layer) = scene.layer_mut(*id) else {
+            continue;
+        };
+        let opacity = layer.opacity.sample(now).value;
+        layer.opacity = fade.play(now, opacity, Fx::ZERO);
+        if shrink && geometry != Motion::Instant {
+            let scaled = grows(layer);
+            let at = |animation: &Animation| animation.sample(now).value.round();
+            let (x, y, w, h) = (at(&layer.x), at(&layer.y), at(&layer.width), at(&layer.height));
+            let (to_x, to_w) = zoomed(x, w, from.0, to.0, scaled, percent);
+            let (to_y, to_h) = zoomed(y, h, from.1, to.1, scaled, percent);
+            if let corrode_render::scene::Content::Surface { stretch, .. } = &mut layer.content {
+                *stretch = true;
+            }
+            layer.x = geometry.retarget(&layer.x, now, Fx::from_int(to_x));
+            layer.y = geometry.retarget(&layer.y, now, Fx::from_int(to_y));
+            if scaled {
+                layer.width = geometry.retarget(&layer.width, now, Fx::from_int(to_w));
+                layer.height = geometry.retarget(&layer.height, now, Fx::from_int(to_h));
+            }
+        }
+        until = until.max(layer.end_ns());
+    }
+    until
+}
 
 /// Height of a window's title bar.
 const BAR: u32 = 28;
@@ -605,6 +702,14 @@ fn frame_height(body: u32, bar: u32, translucent: bool, radius: u32) -> u32 {
     }
 }
 
+/// The corner radius of the desktop's cards -- a banner, the search field,
+/// Alt+Tab's panel, the permission prompt -- one step more than a window's,
+/// since they are smaller and rounder: the theme's `corner_radius` plus six,
+/// 18 by default. Before, they were 16, 18, 18 and 22.
+pub(crate) fn card_radius(theme: &Theme) -> u16 {
+    theme.radius as u16 + 6
+}
+
 /// A pane of the desktop's material at `rect`: glass, or a solid colour
 /// where the theme has glass off.
 pub(crate) fn pane(rect: Rect, radius: u16, theme: &Theme) -> Layer {
@@ -644,6 +749,9 @@ struct Managed {
     /// back to.
     unzoomed: Option<((i32, i32), (u32, u32))>,
     body: LayerId,
+    /// How big each layer is when the window is whole, kept while it is
+    /// put away shrunk to its dock icon, to grow back to.
+    sizes: Vec<(LayerId, (i32, i32))>,
     /// When the fade it is in ends, if it is in one: until then its frame
     /// is the whole window's height.
     fade_until: Option<u64>,
@@ -829,6 +937,8 @@ pub struct Desk {
     /// slot, when the fade ends, and whether it stays above everything (a
     /// cover does, so the lock screen does not sink under the dock).
     fading: Vec<Fading>,
+    /// Panels (search, the permission prompt) fading away.
+    leaving: Vec<Leaving>,
     /// What docked windows were last told has the keyboard.
     announced: Option<String>,
     /// Whether the renderer can be shown a surface again at a new size.
@@ -940,6 +1050,7 @@ impl Desk {
             placed: 0,
             closed: Vec::new(),
             fading: Vec::new(),
+            leaving: Vec::new(),
             announced: None,
             can_resize: false,
             resized: Vec::new(),
@@ -1034,7 +1145,7 @@ impl Desk {
                 // window hears one. Escape is Deny; nothing allows.
                 Event::Key { key, pressed, .. } if self.prompt.is_some() => {
                     if pressed && key == KEY_ESCAPE {
-                        self.finish_prompt(scene, crate::prompt::Decision::Deny);
+                        self.finish_prompt(scene, crate::prompt::Decision::Deny, now);
                     }
                 }
                 // While the screen is covered, the cover has every key.
@@ -1083,15 +1194,25 @@ impl Desk {
                     modifiers,
                     ..
                 } if modifiers & ALT != 0 => match self.spotlight.take() {
-                    Some(spotlight) => spotlight.close(scene),
+                    Some(spotlight) => self.put_away_spotlight(scene, spotlight, now),
                     None => {
                         self.spotlight = crate::spotlight::Spotlight::open(
                             renderer,
                             scene,
                             &self.theme,
                             self.dock.as_ref(),
-                            now,
                         );
+                        if let Some(spotlight) = &self.spotlight {
+                            let ids: Vec<LayerId> = spotlight.layers().collect();
+                            appear(
+                                scene,
+                                ids.into_iter(),
+                                crate::look::motion(Name::SpotlightIn),
+                                crate::look::motion(Name::SpotlightRise),
+                                SPOTLIGHT_LIFT,
+                                now,
+                            );
+                        }
                         match self.spotlight {
                             Some(_) => println!("desktop    : search up"),
                             None => println!("desktop    : no dock to search"),
@@ -1353,7 +1474,7 @@ impl Desk {
             .iter()
             .position(|managed| managed.window == window && managed.popover)
         {
-            self.resize(scene, index, size);
+            self.resize_with(scene, index, size, true);
         }
     }
 
@@ -1431,13 +1552,14 @@ impl Desk {
         // opening Notification Center does on macOS.
         if popover {
             if let Some(banner) = &mut self.banner {
-                banner.dismiss(scene, &theme, now);
+                banner.dismiss(scene, now);
             }
         }
         // Nothing else is to be used while the screen is covered.
         if cover {
             if let Some(spotlight) = self.spotlight.take() {
-                spotlight.close(scene);
+                let ids: Vec<LayerId> = spotlight.layers().collect();
+                self.put_away(scene, ids, &[], Motion::Instant, now);
             }
             if let Some(switcher) = self.switcher.take() {
                 switcher.close(scene);
@@ -1456,7 +1578,7 @@ impl Desk {
             })
             .flatten();
         // A window fades in as it opens, all of its frame there meanwhile.
-        let fades_in = chrome && theme.ms(250) > 0;
+        let fades_in = chrome && !matches!(crate::look::motion(Name::WindowOpen), Motion::Instant);
         let frame_height = frame_height(height, if chrome { BAR } else { 0 }, translucent || fades_in, radius as u32);
         let frame = scene.add(pane(Rect::new(0, 0, width, frame_height), radius, &theme));
         let mut lights = [None; 3];
@@ -1503,7 +1625,7 @@ impl Desk {
             return;
         };
 
-        let managed = Managed {
+        let mut managed = Managed {
             window,
             surface,
             docked,
@@ -1520,9 +1642,12 @@ impl Desk {
             minimized: false,
             unzoomed: None,
             body,
-            fade_until: fades_in.then(|| now + theme.ms(250) as u64 * 1_000_000),
+            sizes: Vec::new(),
+            fade_until: None,
         };
-        let rise = theme.ms(250);
+        let menu_open = crate::look::motion(Name::MenuOpen);
+        let menu_fade = crate::look::motion(Name::MenuFade);
+        let lock_in = crate::look::motion(Name::LockIn);
         // A window zooms in from a little smaller, about its own middle, as
         // a macOS window opens: every layer of it from the same point, on
         // the same curve, so they stay together. Glass, shadow and body grow
@@ -1532,67 +1657,62 @@ impl Desk {
             at.0 + width as i32 / 2,
             at.1 + (managed.bar() + height) as i32 / 2,
         );
-        let zoom_in = |place: i32, size: i32, middle: i32, grows: bool| -> (i32, i32) {
-            let (scaled, from_size) = match grows {
-                true => (middle + (place - middle) * ZOOM_FROM / 100, size * ZOOM_FROM / 100),
-                false => (middle + (place + size / 2 - middle) * ZOOM_FROM / 100 - size / 2, size),
-            };
-            (scaled, from_size)
-        };
-        if chrome && rise > 0 {
-            println!("desktop    : window {} zooms in from {}%", window, ZOOM_FROM);
+        let open = crate::look::motion(Name::WindowOpen);
+        let fade = crate::look::motion(Name::WindowFade);
+        if fades_in {
+            println!("desktop    : window {} zooms in from {}%", window, WINDOW_ZOOM);
         }
         for (id, (x, y)) in managed.places(at, theme.buttons) {
             if let Some(layer) = scene.layer_mut(id) {
                 layer.x = Animation::rest(Fx::from_int(x));
                 layer.y = Animation::rest(Fx::from_int(y));
-                if chrome && rise > 0 {
+                if fades_in {
                     use corrode_render::scene::Content;
                     // The body is there in the first part of the zoom: the
                     // frame reaches a little under it (`frame_height`), and
                     // a body still fading would show that edge through it
                     // as a line under the title bar.
                     let fade = match layer.content {
-                        Content::Surface { .. } => (rise * 2 / 5).max(1),
-                        _ => rise,
+                        Content::Surface { .. } => fade.scaled(250),
+                        _ => fade,
                     };
-                    layer.opacity =
-                        Animation::ease(now, fade, Fx::ZERO, Fx::from_int(255), Ease::Out);
+                    layer.opacity = fade.play(now, Fx::ZERO, Fx::from_int(255));
                     let grows = !matches!(layer.content, Content::Mask { .. } | Content::ScaledMask { .. });
                     if let Content::Surface { stretch, .. } = &mut layer.content {
                         *stretch = true;
                     }
                     let (w, h) = (layer.width.target().round(), layer.height.target().round());
-                    let (from_x, from_w) = zoom_in(x, w, middle.0, grows);
-                    let (from_y, from_h) = zoom_in(y, h, middle.1, grows);
-                    let ease = |from: i32, to: i32| Animation::ease(now, rise, Fx::from_int(from), Fx::from_int(to), Ease::Out);
-                    layer.x = ease(from_x, x);
-                    layer.y = ease(from_y, y);
-                    layer.width = ease(from_w, w);
-                    layer.height = ease(from_h, h);
+                    let (from_x, from_w) = zoomed(x, w, middle.0, middle.0, grows, WINDOW_ZOOM);
+                    let (from_y, from_h) = zoomed(y, h, middle.1, middle.1, grows, WINDOW_ZOOM);
+                    let play = |from: i32, to: i32| open.play(now, Fx::from_int(from), Fx::from_int(to));
+                    layer.x = play(from_x, x);
+                    layer.y = play(from_y, y);
+                    layer.width = play(from_w, w);
+                    layer.height = play(from_h, h);
                     continue;
                 }
-                if !docked && rise > 0 {
-                    layer.opacity =
-                        Animation::ease(now, rise, Fx::ZERO, Fx::from_int(255), Ease::Out);
-                    // A popover drops from the menu bar; a cover fades in
-                    // where it is; a window rises.
-                    let from = if popover {
-                        y - 10
-                    } else if cover {
-                        y
+                if !docked {
+                    // A popover drops from the menu bar as it fades in; a
+                    // cover fades in where it is.
+                    let (fade, drop) = if popover {
+                        (menu_fade, menu_open)
                     } else {
-                        y + 24
+                        (lock_in, Motion::Instant)
                     };
-                    layer.y = Animation::spring(
-                        now,
-                        Fx::from_int(from),
-                        Fx::from_int(y),
-                        corrode_render::anim::Velocity::ZERO,
-                        corrode_render::anim::Spring::SMOOTH,
-                    );
+                    layer.opacity = fade.play(now, Fx::ZERO, Fx::from_int(255));
+                    if popover {
+                        layer.y = drop.play(now, Fx::from_int(y - POPOVER_DROP), Fx::from_int(y));
+                    }
                 }
             }
+        }
+        if fades_in {
+            // Its frame is the whole window until the last of it has stopped.
+            let until = managed
+                .layers()
+                .filter_map(|id| scene.layer_mut(id).map(|layer| layer.end_ns()))
+                .max();
+            managed.fade_until = until;
         }
         let is_files = !docked && managed.name == "Files";
         self.windows.push(managed);
@@ -1647,8 +1767,12 @@ impl Desk {
                 layer.color = if focused { button.color() } else { idle };
             }
         }
+        // The title and the shadow change on a short ease, from wherever
+        // they are (a window may be mid-fade): focus is felt, not flashed.
+        let (now, focus) = (crate::time::now_ns(), crate::look::motion(Name::Focus));
         if let Some(layer) = managed.title.and_then(|(id, ..)| scene.layer_mut(id)) {
-            layer.opacity = Animation::rest(Fx::from_int(if focused { 255 } else { 140 }));
+            let to = Fx::from_int(if focused { 255 } else { 140 });
+            layer.opacity = focus.play(now, layer.opacity.sample(now).value, to);
         }
         if let Some(layer) = managed.shadow.and_then(|id| scene.layer_mut(id)) {
             // Lighter on a light desktop, where a dark shadow is a smudge.
@@ -1659,7 +1783,7 @@ impl Desk {
                 (true, true, false) => 64,
                 (true, false, false) => 36,
             };
-            layer.opacity = Animation::rest(Fx::from_int(opacity));
+            layer.opacity = focus.play(now, layer.opacity.sample(now).value, Fx::from_int(opacity));
         }
     }
 
@@ -1835,8 +1959,7 @@ impl Desk {
             // A notification clicked goes away, and nothing under it hears.
             if let (Some(banner), Some(top)) = (&mut self.banner, top) {
                 if banner.contains(top) {
-                    let theme = self.theme;
-                    banner.dismiss(scene, &theme, now);
+                    banner.dismiss(scene, now);
                     println!("input      : notification dismissed");
                     return;
                 }
@@ -2027,6 +2150,36 @@ impl Desk {
         self.restack(scene);
     }
 
+    fn put_away_spotlight<const N: usize>(&mut self, scene: &mut Scene<N>, spotlight: crate::spotlight::Spotlight, now: u64) {
+        let ids: Vec<LayerId> = spotlight.layers().collect();
+        self.put_away(scene, ids, &[], crate::look::motion(Name::SpotlightOut), now);
+    }
+
+    /// Take `layers` down: they fade on `fade` and go when it ends, and the
+    /// atlas `slots` are given back then. Without animation, now.
+    fn put_away<const N: usize>(&mut self, scene: &mut Scene<N>, layers: Vec<LayerId>, slots: &[usize], fade: Motion, now: u64) {
+        let mut until = now;
+        if fade != Motion::Instant {
+            for id in &layers {
+                if let Some(layer) = scene.layer_mut(*id) {
+                    let from = layer.opacity.sample(now).value;
+                    layer.opacity = fade.play(now, from, Fx::ZERO);
+                    until = until.max(layer.end_ns());
+                }
+            }
+        }
+        if until > now {
+            self.leaving.push(Leaving { layers, until, slots: slots.to_vec() });
+        } else {
+            for id in layers {
+                scene.remove(id);
+            }
+            for slot in slots {
+                self.titles &= !(1 << slot);
+            }
+        }
+    }
+
     /// Take away the windows whose programs have finished: exited, perhaps
     /// because their close button was clicked, or stopped for a fault.
     fn forget_abandoned<const N: usize>(&mut self, scene: &mut Scene<N>, now: u64) {
@@ -2046,11 +2199,25 @@ impl Desk {
             self.closed.push(fading.surface);
         }
         self.fading = kept;
+        for leaving in core::mem::take(&mut self.leaving) {
+            if now < leaving.until {
+                self.leaving.push(leaving);
+                continue;
+            }
+            for id in leaving.layers {
+                scene.remove(id);
+            }
+            for slot in leaving.slots {
+                self.titles &= !(1 << slot);
+            }
+        }
         // Frames given all of a window for a fade, back to the bar and a
         // radius once it is over.
         let radius = self.theme.radius as u32;
         for managed in &mut self.windows {
-            if managed.fade_until.is_some_and(|until| now >= until) {
+            // A window put away keeps its frame as it is: it is small, at
+            // its dock icon, and grows from there.
+            if !managed.minimized && managed.fade_until.is_some_and(|until| now >= until) {
                 managed.fade_until = None;
                 let rows = managed.frame_rows(if managed.docked { 0 } else { radius });
                 if let Some(layer) = managed.frame.and_then(|id| scene.layer_mut(id)) {
@@ -2066,23 +2233,39 @@ impl Desk {
                 continue;
             }
             let mut managed = self.windows.remove(index);
-            // A window fades out where it was; a docked one just goes.
-            let ms = if managed.docked { 0 } else { self.theme.ms(CLOSING_MS) };
+            // A window shrinks a little and fades where it was, mirroring how
+            // it opened; a docked one just goes.
+            let close = crate::look::motion(Name::WindowClose);
+            let fade = crate::look::motion(match (managed.popover, managed.cover) {
+                (true, _) => Name::MenuClose,
+                (_, true) => Name::LockOut,
+                _ => Name::WindowCloseFade,
+            });
+            let animated = !managed.docked && !(close == Motion::Instant && fade == Motion::Instant);
+            let chrome = !managed.docked && !managed.popover && !managed.cover;
             let layers: Vec<LayerId> = managed.layers().collect();
-            if ms > 0 {
-                managed.fade_frame(scene, now + ms as u64 * 1_000_000);
-                for id in &layers {
-                    if let Some(layer) = scene.layer_mut(*id) {
-                        let from = layer.opacity.sample(now).value;
-                        layer.opacity = Animation::ease(now, ms, from, Fx::ZERO, Ease::Out);
-                    }
-                }
+            let mut until = now;
+            if animated {
+                managed.fade_frame(scene, now);
+                // About the middle of the frame as it is now.
+                let middle = managed
+                    .frame
+                    .and_then(|id| scene.layer_mut(id))
+                    .map(|frame| {
+                        let at = |x: &Animation| x.sample(now).value.round();
+                        (
+                            at(&frame.x) + at(&frame.width) / 2,
+                            at(&frame.y) + at(&frame.height) / 2,
+                        )
+                    })
+                    .unwrap_or_default();
+                until = leave(scene, &layers, chrome, middle, middle, WINDOW_ZOOM, close, fade, now);
             }
             self.fading.push(Fading {
                 layers,
                 surface: managed.surface,
                 slot: managed.title.map(|(_, slot, _)| slot),
-                until: now + ms as u64 * 1_000_000,
+                until,
                 on_top: managed.cover,
             });
             println!("desktop    : window {} closed", managed.window);
@@ -2168,7 +2351,11 @@ impl Desk {
             .collect();
         let picked = if back { order.len() - 1 } else { 1 };
         self.switcher =
-            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked, now);
+            crate::switcher::Switcher::open(renderer, scene, &self.theme, size, entries, picked);
+        if let Some(switcher) = &self.switcher {
+            let ids: Vec<LayerId> = switcher.layers().collect();
+            appear(scene, ids.into_iter(), crate::look::motion(Name::SwitcherIn), Motion::Instant, 0, now);
+        }
         match &self.switcher {
             Some(_) => println!("desktop    : switcher up, {} windows", order.len()),
             // No room in the scene for it: just go to the pick.
@@ -2187,9 +2374,9 @@ impl Desk {
         if let Some(prompt) = &self.prompt {
             // The screen locked under it, or nobody is waiting any more.
             if locked || crate::prompt::withdrawn(prompt.seq) {
-                self.finish_prompt(scene, crate::prompt::Decision::Deny);
+                self.finish_prompt(scene, crate::prompt::Decision::Deny, now);
             } else if let Some(decision) = prompt.tick(now) {
-                self.finish_prompt(scene, decision);
+                self.finish_prompt(scene, decision, now);
             }
             return;
         }
@@ -2243,6 +2430,14 @@ impl Desk {
         let theme = self.theme;
         match crate::prompt::Prompt::show(scene, &theme, seq, texts, now) {
             Some(prompt) => {
+                // The screen dims as the card rises into place.
+                let fade = crate::look::motion(Name::PromptFade);
+                let mut ids = prompt.layers();
+                if let Some(dim) = ids.next() {
+                    appear(scene, [dim].into_iter(), fade, Motion::Instant, 0, now);
+                }
+                let rest: Vec<LayerId> = ids.collect();
+                appear(scene, rest.into_iter(), fade, crate::look::motion(Name::PromptIn), PROMPT_LIFT, now);
                 // Nothing under it keeps hold of the pointer.
                 if let Some((index, _, _)) = self.drag.take() {
                     self.end_snap(scene, index, now);
@@ -2286,20 +2481,19 @@ impl Desk {
             .as_mut()
             .and_then(|prompt| prompt.pointer(self.at, before, buttons, now));
         if let Some(decision) = decision {
-            self.finish_prompt(scene, decision);
+            self.finish_prompt(scene, decision, now);
         }
     }
 
     /// The prompt is answered, or given up: take it down, give back the
     /// atlas room, and tell the service.
-    fn finish_prompt<const N: usize>(&mut self, scene: &mut Scene<N>, decision: crate::prompt::Decision) {
+    fn finish_prompt<const N: usize>(&mut self, scene: &mut Scene<N>, decision: crate::prompt::Decision, now: u64) {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
         let seq = prompt.seq;
-        for slot in prompt.close(scene) {
-            self.titles &= !(1 << slot);
-        }
+        let (layers, slots) = prompt.into_parts();
+        self.put_away(scene, layers, &slots, crate::look::motion(Name::PromptOut), now);
         println!("desktop    : permission prompt answered: {decision:?}");
         crate::prompt::answer(seq, decision);
     }
@@ -2307,7 +2501,7 @@ impl Desk {
     fn notifications<R: Renderer, const N: usize>(&mut self, renderer: &mut R, scene: &mut Scene<N>, now: u64) {
         let theme = self.theme;
         if let Some(banner) = &mut self.banner {
-            if !banner.tick(scene, &theme, now) {
+            if !banner.tick(scene, now) {
                 return;
             }
             if let Some(banner) = self.banner.take() {
@@ -2409,7 +2603,7 @@ impl Desk {
         match key {
             KEY_ESCAPE => {
                 if let Some(spotlight) = self.spotlight.take() {
-                    spotlight.close(scene);
+                    self.put_away_spotlight(scene, spotlight, now);
                 }
             }
             KEY_UP | KEY_DOWN => spotlight.pick(scene, key == KEY_UP),
@@ -2417,7 +2611,7 @@ impl Desk {
             KEY_ENTER => {
                 let (picked, query) = (spotlight.picked(), String::from(spotlight.query()));
                 if let Some(spotlight) = self.spotlight.take() {
-                    spotlight.close(scene);
+                    self.put_away_spotlight(scene, spotlight, now);
                 }
                 let (app, dock) = match (picked, &self.dock) {
                     (Some(crate::spotlight::Hit::App(app)), Some(dock)) => (app, dock),
@@ -2504,7 +2698,7 @@ impl Desk {
                         managed.unzoomed = Some((managed.at, (managed.width, managed.height)));
                     }
                     println!("desktop    : window {} snapped {:?}", managed.window, snap);
-                    self.resize(scene, index, (rect.width, rect.height - BAR));
+                    self.resize_with(scene, index, (rect.width, rect.height - BAR), true);
                     self.move_to(scene, index, (rect.x, rect.y), now);
                 }
             }
@@ -2563,26 +2757,38 @@ impl Desk {
             return;
         };
         managed.at = at;
-        let animate = self.theme.speed > 0;
+        let motion = crate::look::motion(Name::WindowMove);
         for (id, (x, y)) in managed.places(at, self.theme.buttons) {
             if let Some(layer) = scene.layer_mut(id) {
                 let (x, y) = (Fx::from_int(x), Fx::from_int(y));
-                if animate {
-                    layer.x = layer.x.retarget(now, x, corrode_render::anim::Spring::SNAPPY);
-                    layer.y = layer.y.retarget(now, y, corrode_render::anim::Spring::SNAPPY);
-                } else {
-                    layer.x = Animation::rest(x);
-                    layer.y = Animation::rest(y);
-                }
+                layer.x = motion.retarget(&layer.x, now, x);
+                layer.y = motion.retarget(&layer.y, now, y);
             }
         }
         // The glyphs were on the buttons where they were.
         self.hide_glyphs(scene);
     }
 
-    /// Put window `index` away: it drops towards the dock and fades, and
-    /// gives up the keyboard. Its dock icon brings it back.
+    /// Where the dock icon for the program that titles its windows `name` is,
+    /// at its middle; the bottom of the screen's middle if there is none.
+    fn dock_middle<const N: usize>(&self, scene: &Scene<N>, name: &str) -> (i32, i32) {
+        let screen = scene.screen();
+        self.dock
+            .as_ref()
+            .and_then(|dock| dock.middle_of(name))
+            .unwrap_or((screen.width as i32 / 2, screen.height as i32))
+    }
+
+    /// Put window `index` away: it shrinks towards its dock icon and fades,
+    /// and gives up the keyboard. Its dock icon brings it back.
     fn minimize<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, now: u64) {
+        let Some(name) = self.windows.get(index).map(|managed| managed.name.clone()) else {
+            return;
+        };
+        let target = self.dock_middle(scene, &name);
+        let icon = self.dock.as_ref().map_or(48, |dock| dock.icon_size()) as i32;
+        let geometry = crate::look::motion(Name::Minimize);
+        let fade = crate::look::motion(Name::MinimizeFade);
         let Some(managed) = self.windows.get_mut(index) else {
             return;
         };
@@ -2591,28 +2797,36 @@ impl Desk {
         }
         managed.minimized = true;
         println!("desktop    : window {} minimized", managed.window);
-        let drop = scene.screen().height as i32;
-        let ms = self.theme.ms(280);
-        if ms > 0 {
-            managed.fade_frame(scene, now + ms as u64 * 1_000_000);
-        }
-        let ids: Vec<(LayerId, (i32, i32))> = managed.places(managed.at, self.theme.buttons);
-        for (id, (_, y)) in ids {
-            if let Some(layer) = scene.layer_mut(id) {
-                let from = layer.opacity.sample(now).value;
-                if ms == 0 {
+        let ids: Vec<LayerId> = managed.layers().collect();
+        if geometry == Motion::Instant && fade == Motion::Instant {
+            for id in ids {
+                if let Some(layer) = scene.layer_mut(id) {
                     layer.opacity = Animation::rest(Fx::ZERO);
-                    continue;
                 }
-                layer.opacity = Animation::ease(now, ms, from, Fx::ZERO, Ease::In);
-                layer.y = Animation::ease(
-                    now,
-                    ms,
-                    layer.y.sample(now).value,
-                    Fx::from_int(y + drop / 3),
-                    Ease::In,
-                );
             }
+        } else {
+            managed.fade_frame(scene, now);
+            // About the middle of the frame as it is now, and small enough
+            // that the whole of it fits the icon.
+            let (middle, wide) = managed
+                .frame
+                .and_then(|id| scene.layer_mut(id))
+                .map(|frame| {
+                    let at = |x: &Animation| x.sample(now).value.round();
+                    ((at(&frame.x) + at(&frame.width) / 2, at(&frame.y) + at(&frame.height) / 2), at(&frame.width))
+                })
+                .unwrap_or_default();
+            let percent = (icon * 100 / wide.max(1)).clamp(4, 100);
+            // Kept to grow back to, unless it is already put away part way.
+            managed.sizes = ids
+                .iter()
+                .filter_map(|id| {
+                    let layer = scene.layer_mut(*id)?;
+                    Some((*id, (layer.width.target().round(), layer.height.target().round())))
+                })
+                .collect();
+            let until = leave(scene, &ids, true, middle, target, percent, geometry, fade, now);
+            managed.fade_until = Some(until);
         }
         if self.focus == Some(index) {
             self.set_focus(scene, None);
@@ -2623,30 +2837,46 @@ impl Desk {
     /// Bring window `index` back if it was put away, and give it the
     /// keyboard either way.
     fn restore<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, now: u64) {
+        let geometry = crate::look::motion(Name::Restore);
+        let fade = crate::look::motion(Name::WindowFade);
+        let buttons = self.theme.buttons;
         let Some(managed) = self.windows.get_mut(index) else {
             return;
         };
         if managed.minimized {
             managed.minimized = false;
             println!("desktop    : window {} restored", managed.window);
-            let ms = self.theme.ms(250);
-            if ms > 0 {
-                managed.fade_frame(scene, now + ms as u64 * 1_000_000);
-            }
-            for (id, (_, y)) in managed.places(managed.at, self.theme.buttons) {
-                if let Some(layer) = scene.layer_mut(id) {
-                    if ms == 0 {
-                        layer.opacity = Animation::rest(Fx::from_int(255));
-                        layer.y = Animation::rest(Fx::from_int(y));
-                        continue;
+            let sizes = core::mem::take(&mut managed.sizes);
+            let animated = geometry != Motion::Instant || fade != Motion::Instant;
+            let mut until = now;
+            for (id, (x, y)) in managed.places(managed.at, buttons) {
+                let Some(layer) = scene.layer_mut(id) else {
+                    continue;
+                };
+                let size = sizes.iter().find(|(layer, _)| *layer == id).map(|(_, size)| *size);
+                if !animated {
+                    layer.opacity = Animation::rest(Fx::from_int(255));
+                    layer.x = Animation::rest(Fx::from_int(x));
+                    layer.y = Animation::rest(Fx::from_int(y));
+                    if let Some((w, h)) = size {
+                        layer.width = Animation::rest(Fx::from_int(w));
+                        layer.height = Animation::rest(Fx::from_int(h));
                     }
-                    layer.opacity =
-                        Animation::ease(now, ms, Fx::ZERO, Fx::from_int(255), Ease::Out);
-                    layer.y = layer
-                        .y
-                        .retarget(now, Fx::from_int(y), corrode_render::anim::Spring::SMOOTH);
+                    continue;
                 }
+                let from = layer.opacity.sample(now).value;
+                layer.opacity = fade.play(now, from, Fx::from_int(255));
+                layer.x = geometry.retarget(&layer.x, now, Fx::from_int(x));
+                layer.y = geometry.retarget(&layer.y, now, Fx::from_int(y));
+                if let Some((w, h)) = size {
+                    layer.width = geometry.retarget(&layer.width, now, Fx::from_int(w));
+                    layer.height = geometry.retarget(&layer.height, now, Fx::from_int(h));
+                }
+                until = until.max(layer.end_ns());
             }
+            // Its frame is the whole window's height until it has arrived
+            // (the retarget above already aimed it there), then trimmed.
+            managed.fade_until = Some(until);
         }
         // Told again, so the focus paints over the fade's opacities.
         if self.focus == Some(index) {
@@ -2694,7 +2924,7 @@ impl Desk {
         println!("desktop    : window {} zoomed", managed.window);
         let mut at = at;
         if resizable && size != (managed.width, managed.height) {
-            self.resize(scene, index, size);
+            self.resize_with(scene, index, size, true);
             // It may have come out smaller than asked: centred, then.
             let width = self.windows[index].width;
             if width < size.0 {
@@ -2772,6 +3002,7 @@ impl Desk {
             (Some(zone), Some((shown, _))) if zone == shown => {}
             (Some(zone), Some((_, preview))) => {
                 let rect = self.snap_rect(screen, zone);
+                let motion = crate::look::motion(Name::SnapPreview);
                 if let Some(layer) = scene.layer_mut(preview) {
                     for (animation, to) in [
                         (&mut layer.x, rect.x),
@@ -2779,7 +3010,7 @@ impl Desk {
                         (&mut layer.width, rect.width as i32),
                         (&mut layer.height, rect.height as i32),
                     ] {
-                        *animation = animation.retarget(now, Fx::from_int(to), Spring::SNAPPY);
+                        *animation = motion.retarget(animation, now, Fx::from_int(to));
                     }
                 }
                 self.snap = Some((zone, preview));
@@ -2788,14 +3019,10 @@ impl Desk {
                 let rect = self.snap_rect(screen, zone);
                 // It grows out of the pointer, as Plasma's does.
                 let mut layer = pane(rect, self.theme.radius as u16, &self.theme);
-                let ms = self.theme.ms(160);
+                let motion = crate::look::motion(Name::SnapPreview);
                 let strength = Fx::from_int(170);
-                layer.opacity = if ms > 0 {
-                    Animation::ease(now, ms, Fx::ZERO, strength, Ease::Out)
-                } else {
-                    Animation::rest(strength)
-                };
-                if ms > 0 {
+                layer.opacity = crate::look::motion(Name::SnapPreviewFade).play(now, Fx::ZERO, strength);
+                if motion != Motion::Instant {
                     let (x, y) = self.at;
                     for (animation, from, to) in [
                         (&mut layer.x, x, rect.x),
@@ -2803,13 +3030,7 @@ impl Desk {
                         (&mut layer.width, 0, rect.width as i32),
                         (&mut layer.height, 0, rect.height as i32),
                     ] {
-                        *animation = Animation::spring(
-                            now,
-                            Fx::from_int(from),
-                            Fx::from_int(to),
-                            corrode_render::anim::Velocity::ZERO,
-                            Spring::SNAPPY,
-                        );
+                        *animation = motion.play(now, Fx::from_int(from), Fx::from_int(to));
                     }
                 }
                 if let Some(preview) = scene.add(layer) {
@@ -2839,12 +3060,19 @@ impl Desk {
         // Zoom puts it back where and as big as it was before the drag.
         managed.unzoomed = Some((self.drag_from, (managed.width, managed.height)));
         println!("desktop    : window {} snapped {:?}", managed.window, snap);
-        self.resize(scene, index, (rect.width, rect.height - BAR));
+        self.resize_with(scene, index, (rect.width, rect.height - BAR), true);
         self.move_to(scene, index, (rect.x, rect.y), now);
     }
 
     /// Make window `index` `size`, its program and every layer of it.
+    /// Resize window `index` to follow the pointer: at once.
     fn resize<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, size: (u32, u32)) {
+        self.resize_with(scene, index, size, false);
+    }
+
+    /// Resize window `index` to `size`; if `smooth`, growing on the window
+    /// move's spring rather than at once.
+    fn resize_with<const N: usize>(&mut self, scene: &mut Scene<N>, index: usize, size: (u32, u32), smooth: bool) {
         let Some(managed) = self.windows.get_mut(index) else {
             return;
         };
@@ -2852,6 +3080,13 @@ impl Desk {
             return;
         };
         println!("desktop    : window {} is now {}x{}", managed.window, width, height);
+        // A window that grows, grows: its glass and shadow on the same spring
+        // that carries it, the body revealed as they go (its rectangle crops
+        // its new pixels). One that shrinks goes at once: its body is
+        // already the smaller size, and glass lingering around it would show.
+        let grows = smooth && width >= managed.width && height >= managed.height;
+        let motion = crate::look::motion(Name::WindowMove);
+        let now = crate::time::now_ns();
         managed.width = width;
         managed.height = height;
         let blur = SHADOW_BLUR as u32;
@@ -2866,8 +3101,13 @@ impl Desk {
         ];
         for (id, w, h) in sizes {
             if let Some(layer) = id.and_then(|id| scene.layer_mut(id)) {
-                layer.width = Animation::rest(Fx::from_int(w as i32));
-                layer.height = Animation::rest(Fx::from_int(h as i32));
+                if grows {
+                    layer.width = motion.retarget(&layer.width, now, Fx::from_int(w as i32));
+                    layer.height = motion.retarget(&layer.height, now, Fx::from_int(h as i32));
+                } else {
+                    layer.width = Animation::rest(Fx::from_int(w as i32));
+                    layer.height = Animation::rest(Fx::from_int(h as i32));
+                }
                 if let corrode_render::scene::Content::Surface {
                     width: sw,
                     height: sh,

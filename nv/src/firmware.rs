@@ -100,15 +100,18 @@ impl<'a> HsFirmware<'a> {
     pub fn parse(file: &'a [u8]) -> Result<HsFirmware<'a>, Error> {
         let bin = BinHeader::parse(file)?;
         let field = |at: u32| u32_at(file, at as usize).ok_or(Error::OutOfBounds);
+        // `base + add`, as offsets read from the file may be anything: an
+        // overflow is a bad file, not a panic.
+        let at = |base: u32, add: u32| base.checked_add(add).ok_or(Error::OutOfBounds);
         let hs = bin.header_offset;
         let sig_prod_offset = field(hs)?;
-        let sig_prod_size = field(hs + 4)?;
-        let patch_loc_offset = field(hs + 8)?;
-        let patch_sig_offset = field(hs + 12)?;
-        let meta_data_offset = field(hs + 16)?;
-        let meta_data_size = field(hs + 20)?;
-        let num_sig_offset = field(hs + 24)?;
-        let header_offset = field(hs + 28)?;
+        let sig_prod_size = field(at(hs, 4)?)?;
+        let patch_loc_offset = field(at(hs, 8)?)?;
+        let patch_sig_offset = field(at(hs, 12)?)?;
+        let meta_data_offset = field(at(hs, 16)?)?;
+        let meta_data_size = field(at(hs, 20)?)?;
+        let num_sig_offset = field(at(hs, 24)?)?;
+        let header_offset = field(at(hs, 28)?)?;
         if meta_data_size < 12 {
             return Err(Error::OutOfBounds);
         }
@@ -121,13 +124,13 @@ impl<'a> HsFirmware<'a> {
             patch_signature: field(patch_sig_offset)?,
             signature_count: field(num_sig_offset)?,
             fuse_version: field(meta_data_offset)?,
-            engine_id_mask: field(meta_data_offset + 4)?,
-            ucode_id: field(meta_data_offset + 8)?,
+            engine_id_mask: field(at(meta_data_offset, 4)?)?,
+            ucode_id: field(at(meta_data_offset, 8)?)?,
             os_code_offset: field(header_offset)?,
-            os_code_size: field(header_offset + 4)?,
-            os_data_offset: field(header_offset + 8)?,
-            os_data_size: field(header_offset + 12)?,
-            app_count: field(header_offset + 16)?,
+            os_code_size: field(at(header_offset, 4)?)?,
+            os_data_offset: field(at(header_offset, 8)?)?,
+            os_data_size: field(at(header_offset, 12)?)?,
+            app_count: field(at(header_offset, 16)?)?,
             load_header_offset: header_offset,
         };
         // Everything it names has to be there.

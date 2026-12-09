@@ -25,3 +25,12 @@ pub const USABLE_FB_SIZE_IN_MB: usize = 0x0011_83a4;
 /// The value of a read the bus could not complete. A card that is powered
 /// down or behind a broken link answers this to everything.
 pub const DEAD: u32 = 0xffff_ffff;
+
+/// `NV_FUSE_STATUS_OPT_DISPLAY` on GA100 and later (Nova's `regs::ga100`):
+/// bit 0 set when display is fused off.
+pub const FUSE_STATUS_OPT_DISPLAY_GA100: usize = 0x0082_0c04;
+/// ...and on Turing (Nova's top-level `NV_FUSE_STATUS_OPT_DISPLAY`).
+pub const FUSE_STATUS_OPT_DISPLAY_TU102: usize = 0x0002_1c04;
+/// `NV_PDISP_VGA_WORKSPACE_BASE`: bit 3 says bits 31:8 are valid, and they
+/// are the VGA workspace's address shifted right by 16.
+pub const PDISP_VGA_WORKSPACE_BASE: usize = 0x0062_5f04;

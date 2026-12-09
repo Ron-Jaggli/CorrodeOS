@@ -117,6 +117,11 @@ HOST_TARGET := $(shell rustc -vV | sed -n 's/^host: //p')
 test:
 	cargo test -p corrode-render -p corrode-text -p corrode-gfx -p corrode-pci -p corrode-elf -p corrode-pe -p corrode-virtio -p corrode-nv -p corrode-input -p corrode-heap -p corrode-line -p corrode-shell -p corrode-theme -p corrode-seal -p corrode-vault -p corrode-view -p corrode-crt-tests --target $(HOST_TARGET)
 
+# The NVIDIA crate's tests alone, with what they print: the layouts and
+# transcripts computed from the real firmware files when firmware/ has them.
+nv-test:
+	cargo test -p corrode-nv --target $(HOST_TARGET) -- --nocapture --test-threads=1
+
 # What a title bar of glass costs the software renderer, built optimised.
 glass-bench:
 	cargo test --release -p corrode-render --target $(HOST_TARGET) glass_bench -- --ignored --nocapture
@@ -345,6 +350,25 @@ boot-test: iso
 	  status=$$?; \
 	  if [ $$status -ne 0 ] && [ $$status -ne 124 ]; then exit $$status; fi
 	@echo "--- serial log captured ---"
+
+# NVIDIA, stage two: with no card, the driver runs the whole GSP boot in
+# ring 3 against a simulated GA104 and the real firmware files, and says
+# PASS if it reached the end writing only falcon registers. Never a card.
+# Needs the firmware on the boot medium (scripts/fetch-firmware.sh).
+nvidia-test: iso
+	@timeout --foreground $(BOOT_TIMEOUT) \
+	    qemu-system-x86_64 $(QEMU_FLAGS) < /dev/null > build/serial.log 2>&1 || true
+	@grep -a "^nvidia " build/serial.log || echo "nvidia-test: nothing from the NVIDIA driver"
+	@if [ -z "$(FIRMWARE)" ]; then \
+	    echo "nvidia-test: no firmware on the boot medium; the dry run was skipped  SKIP"; \
+	else \
+	    grep -aq "^nvidia     : ring 3 booted a simulated GA104, end to end *PASS" build/serial.log \
+	        && echo "nvidia-test: ring 3 dry run of the GSP boot reached its end    PASS" \
+	        || echo "nvidia-test: ring 3 dry run of the GSP boot reached its end    FAIL"; \
+	fi
+	@! grep -a "^nvidia " build/serial.log | grep -aq "FAIL" \
+	    && echo "nvidia-test: no nvidia check failed                          PASS" \
+	    || echo "nvidia-test: no nvidia check failed                          FAIL"
 
 # Verdigris, phases 1 and 2: boot and check hello.exe loaded, mapped as
 # its sections ask, said its line through the log, and exited, and that a
@@ -752,7 +776,7 @@ history-test: iso
 	@test -s build/history.ppm && pnmtopng build/history.ppm > build/history.png 2>/dev/null && rm -f build/history.ppm && echo "wrote build/history.png" || true
 	@test -s build/history-cleared.ppm && pnmtopng build/history-cleared.ppm > build/history-cleared.png 2>/dev/null && rm -f build/history-cleared.ppm && echo "wrote build/history-cleared.png" || true
 
-# A window zooms in from 90% as it opens: Terminal from the dock, a
+# A window zooms in from a little smaller as it opens: Terminal from the dock, a
 # screenshot a moment in (build/zoom-in.png) and once it has settled
 # (build/zoom.png).
 zoom-test: iso
@@ -765,7 +789,7 @@ zoom-test: iso
 	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
 	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
 	@grep -E "zooms in" build/serial.log || echo "zoom-test: no window opened"
-	@grep -q "^desktop    : window [0-9]* zooms in from 90%" build/serial.log \
+	@grep -q "^desktop    : window [0-9]* zooms in from [0-9]*%" build/serial.log \
 	    && echo "zoom-test: the terminal zoomed in as it opened        PASS" \
 	    || echo "zoom-test: the terminal zoomed in as it opened        FAIL"
 	@test -s build/zoom-in.ppm && pnmtopng build/zoom-in.ppm > build/zoom-in.png 2>/dev/null && rm -f build/zoom-in.ppm || true
@@ -778,14 +802,15 @@ zoom-test: iso
 # (build/fade.iso), so the fades are seconds long: a terminal from the
 # dock, a screenshot as it zooms in (build/fade-open.png, by eye), and
 # once it has settled one as Alt+Q fades it out (build/fade.png), where
-# it is still: the first window is at (120, 90). scripts/rim.sh measures
+# it is still (motion.window_close = instant: the shrink would move the
+# strip it measures): the first window is at (120, 90). scripts/rim.sh measures
 # the steepest step down the body's margin under the bar; an edge there
 # is tens of levels, smooth is a few.
 FADE_ISO := build/fade.iso
 RIM_MOST ?= 6
 fade-test: iso
 	@rm -rf build/fade_root build/fade_iso_root $(FADE_ISO) build/fade*.ppm build/fade*.png
-	@cp -r root build/fade_root && printf '\nanimation_speed = 5\n' >> build/fade_root/etc/desktop.conf
+	@cp -r root build/fade_root && printf '\nanimation_speed = 5\nmotion.window_close = instant\n' >> build/fade_root/etc/desktop.conf
 	@cp -r $(ISO_ROOT) build/fade_iso_root
 	@tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/fade_root -cf build/fade_iso_root/boot/files/root.tar .
@@ -1795,3 +1820,11 @@ user-test:
 # Only ever removes build output this Makefile created.
 clean-artifacts:
 	rm -rf build target
+
+# Real frames of one motion (SCENARIO=open|close|minimize|restore), as PPM in
+# build/motion-SCENARIO/ with the time each was asked for: how a motion is
+# judged here. scripts/motion-gif.sh turns a set into a GIF.
+SCENARIO ?= open
+FRAMES ?= 24
+motion-capture: iso
+	@bash scripts/motion-capture.sh $(SCENARIO) build/motion-$(SCENARIO) $(FRAMES) -- $(QEMU_COMMON)

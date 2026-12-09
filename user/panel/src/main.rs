@@ -57,16 +57,46 @@ impl Look {
     }
 }
 
+/// The button's corner radius: a chip, as the dock's pill and the windows
+/// are rounded, not a slab.
+const BUTTON_RADIUS: u32 = 6;
+
+/// A rectangle with rounded corners: each row of a corner is inset by how
+/// far a circle of `radius` has come in by then, rows meeting the middle
+/// full width. Rows do not overlap, so a see-through colour stays even.
+fn rounded(window: &mut Window, x: i32, y: i32, width: u32, height: u32, radius: u32, color: Rgb) {
+    let r = radius.min(width / 2).min(height / 2) as i64;
+    for row in 0..height as i64 {
+        let from_edge = row.min(height as i64 - 1 - row);
+        let inset = if from_edge >= r {
+            0
+        } else {
+            // The circle's x at this row, in half-pixel steps: the centre of
+            // the row is `r - from_edge - 1/2` above the circle's centre.
+            let dy2 = 2 * (r - from_edge) - 1;
+            let mut dx2 = 0;
+            while dx2 * dx2 + dy2 * dy2 <= 4 * r * r {
+                dx2 += 1;
+            }
+            // dx2 is one past the half-chord in half pixels.
+            (r - (dx2 - 1) / 2).max(0)
+        };
+        window.fill(x + inset as i32, y + row as i32, width - 2 * inset as u32, 1, color);
+    }
+}
+
 fn button(window: &mut Window, look: &Look, pressed: bool) {
     let (x, y, width, height) = BUTTON_AT;
     // Cleared first: the wash is see-through, so it would otherwise pile up
     // on what was there.
     window.fill(x, y, width, height, CLEAR);
-    window.fill(
+    rounded(
+        window,
         x,
         y,
         width,
         height,
+        BUTTON_RADIUS,
         if pressed { look.pressed } else { look.button },
     );
     let text_x = x + (width - width_of("Terminal", LABEL)) as i32 / 2;

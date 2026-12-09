@@ -3828,6 +3828,79 @@ own slot (`app::GRANTED_*`, 12 to 15), never with GRANT.
 - **Open:** `./corrode clippy` fails on `render/src/software.rs:456` (too
   many arguments), as it does on HEAD without these changes.
 
+## 102. Motion: one table of named motions; the desktop's windows, dock, banners and panels on it
+
+Branch `motion`. Rule followed throughout (README, Design rules): "Nothing
+ticks on the frame path. Motion is a formula sampled by whoever paints, not a
+service that steps it. A frame that changes nothing writes nothing, and a
+screen where nothing moves wakes nobody."
+
+**Audit (on main, before).** All were already formulas (`Animation` springs or
+eases); nothing stepped. They differed in being scattered constants: window
+open = ease-out 250 ms zoom from 90% (input.rs:1560-1590); close = 180 ms
+opacity fade only (2070); minimise = ease-in 280 ms drop + fade (2607);
+restore = ease + SMOOTH spring (2639); move/zoom/snap = SNAPPY spring
+(2571), snap outline = spring + 160 ms fade (2782-2806), but zoom/snap popped
+the window's size; dock magnify = SNAPPY (dock.rs:472-495), label 120 ms ease
+(505), bounce = spring placed *at the top* then falling (607), running dot
+instant (652); banner in = SMOOTH spring, out = 280 ms ease-in from rest
+(banner.rs:91,122); Alt+Tab = pane fade only + SNAPPY highlight
+(switcher.rs:97,178); Alt+Space = pane fade only, instant close
+(spotlight.rs:139); permission prompt = instant in and out (prompt.rs:304);
+popover/lock = 250 ms fade (+ 10 px spring for popovers); focus change instant.
+Boot-screen block/veil, welcome text and wallpaper fade (main.rs:4510-5144)
+are formulas already and are boot theatre, not the desktop: left as they are.
+
+**Built.** `render/src/motion.rs`: `Motion` (Instant / Spring{response, damping%}
+/ Ease{ms, curve}), `Name` (30 rows), `DEFAULTS`, `Motions::parse`; tuned from
+desktop.conf with `motion.NAME = ...`; held by kernel/src/look.rs; speed
+scaling in `Motion::scaled`. Everything played goes through `Motion::play`,
+`retarget` (spring: velocity carries) or `kick` (a spring started at rest with a
+speed: the dock jump). New: close shrinks to 92% about its middle (mirrors
+open); minimise shrinks toward its dock icon, restore grows from it (springs,
+so a restore mid-minimise bends); zoom/snap growth on a spring; banner
+overshoots and leaves on a re-aimed spring; popovers, lock, Alt+Tab, search and
+the prompt fade/rise in and out (`appear`/`put_away`, layers and atlas slots
+held to the formula's own `end_ns`); focus eases; dot fades; menu-bar button
+and card radii (corner_radius + 6) and lock-screen button contrast polished.
+
+**Curves** (percent of travel, from `curves_for_the_record`, ms 0/40/80/120/160/200/240/280/320/360/400):
+window open before ease 250: 0 40.7 68.6 85.9 95.3 99.2 100; now spring 300/72:
+0 23.1 59.6 86.1 99.4 103.6 103.5 102.1 100.9 100.2 100 (ends 375 ms: slower
+to end, same at 120 ms, 3.6% overshoot). Banner out before ease-in: 0 0.3 2.3
+7.9 18.7 36.4 63 100; now spring 240/100: 0 28.2 61.9 82.1 92.1 96.7 98.6 99.5 100.
+
+**Checked.** Host: every row vs an RK4 / closed-form float reference (0.01 px),
+honest `end_ns`, 5% by 300 ms, kick height, parse, retarget, speed scaling.
+Boot tests run after the passes: zoom, fade, minimize, snap, resize, tile,
+dock, magnify, dock-menu, magnify-setting, dock-windows, notify, grow, control,
+history, menu, lock, passcode, switcher, search, prompt, show-desktop,
+title, shortcut -- all PASS. Real frames: scripts/motion-capture.sh and
+motion-compare.sh (docs/motion/*.gif: left before, right after); the
+interrupt scenario shows a minimise reversed by a restore turning round.
+Perf (`perf-test`, draw avg per drag frame, Regular/Clear/Off, two drag
+segments each): before 3.4+6.3 / 2.4+5.3 / 1.8+4.5 ms; after 5.0+3.8 /
+2.2+5.2 / 4.1+1.8 ms -- means 3.9 vs 3.7 ms, within the run-to-run noise.
+Idle phases paint the same 3-4 frames per 2.9 s as before (not from motion).
+
+**Choice:** `demo-capture` / demo-gif.sh do not exist here; own scripts instead.
+fade-test sets `motion.window_close = instant` (its fixed strip). Shrinking and
+edge-drag resizes stay immediate. Windows open at response 300 (was 340) to stay
+close to the old 250 ms feel.
+**Final run (2026-11-29, tip fdc6fd3, tree clean):** `./corrode iso` built;
+`./corrode test` 381 passed, 0 failed; boot tests, one at a time, all exit 0:
+zoom, fade, grow, snap, dock, minimize, switcher, notify, prompt, lock, resize,
+tile, magnify, magnify-setting, dock-menu, dock-windows, control, history,
+menu, passcode, search, show-desktop, title, shortcut, boot, and perf (no
+verdict line; it prints frame times, and its drag segments were again 1.8 to
+5.5 ms a frame, the same range as before and after in the numbers above, so no
+regression is claimed or ruled out beyond that noise).
+**Open:** the permission prompt's look was not captured (no prompt appeared in
+my capture runs); kernel32/win/vault/usb and the other boot tests I did not
+list were not rerun (untouched by this branch); some captured frames look
+torn (probably screendump vs present, unproven); no real hardware, only QEMU;
+no claim about perceived smoothness.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
@@ -4017,3 +4090,541 @@ Task 10 was added at 2026-11-22T05:05-06:00, the wrap-up moving to 11:
 with 9 in, every `win` loses three tasks' memory for good (nothing a task
 had was ever given back, since tasks were only made at boot), so a long
 session would run out. 9.5 hours were left.
+
+## Motion loop state
+
+Branch `motion`, off `main` (a973e7d). Started 2026-11-28T16:24:14-06:00.
+Wrap-up (stop starting work) 21:04:14-06:00. Stop 21:24:14-06:00. One task a
+pass: build, `./corrode test`, the boot tests that touch it, commit, tick,
+`date -Iseconds`. Stuck for ~40 minutes: revert to the last commit that
+booted, note it under Open, move on. Nothing is pushed; no PR is opened.
+
+The rule every commit follows (README, Design rules): "Nothing ticks on the
+frame path. Motion is a formula sampled by whoever paints, not a service that
+steps it. A frame that changes nothing writes nothing, and a screen where
+nothing moves wakes nobody."
+
+1. [x] Audit of every desktop motion and the baseline `perf-test`
+2. [x] The motion table (`render::motion`), parsed from desktop.conf, host tests against floating-point references
+3. [x] Windows: open, close, minimise/restore toward the dock icon, focus change
+4. [x] Dock: bounce as a kick, magnify, running dots
+5. [x] Menus, popovers, banners
+6. [x] Alt+Tab, Alt+Space, the lock screen, the permission prompt
+7. [x] Polish: menu bar, dock, window chrome, prompt, lock screen, About
+8. [x] Before/after captures (`screenshot`, `demo-capture`) and the GIF
+9. [x] PROGRESS.md section and README
+10. [x] Final full suite, report (2026-11-29, after the 21:24 stop of the first run; resumed by the user)
+
+Done so far (each its own commit; ran `./corrode test` and `iso` each time):
+- table: render/src/motion.rs, 29 rows, read from desktop.conf (`motion.NAME = ...`)
+  by corrode-theme-free parsing in `Motions::parse`, held by kernel/src/look.rs.
+- windows: zoom-test, fade-test, minimize-test, snap-test pass.
+- dock: dock-test, magnify-test, dock-menu-test, magnify-setting-test, dock-windows-test pass.
+- popovers/banners/lock: notify, grow, control, lock, history, menu tests pass.
+- switcher/search/prompt: switcher-test, search-test, prompt-test, lock-test pass.
+- Choice: `demo-capture` and scripts/demo-gif.sh do not exist in this tree;
+  scripts/motion-capture.sh + motion-gif.sh (`./corrode motion-capture
+  SCENARIO=open`) take real QEMU screendumps instead.
+- Choice: fade-test sets `motion.window_close = instant` so its measured strip
+  does not move.
+
+Baseline (before any change), `./corrode perf-test`, QEMU, this machine:
+see the Audit in the numbered section when written.
+
+## NVIDIA loop state
+
+Prompt: `docs/prompts/nvidia-5h.md` (in the shared checkout). Stage two of the
+NVIDIA driver: the GSP boot as code tested on the build host against a
+simulated card. **Nothing here has run on a card**, and nothing that could run
+against one may write to it.
+
+- Start: 2026-12-05T16:46:14-06:00
+- Wrap-up (start nothing new): 2026-12-05T21:26:14-06:00
+- Stop: 2026-12-05T21:46:14-06:00
+- Worktree `/home/gold/Projects/CorrodeOS-nvidia`, branch `nvidia`.
+  References read from `/home/gold/Projects/CorrodeOS/ref-ogkm` (not in the
+  worktree, ignored) and Nova v6.18 on the web.
+
+1. [x] Setup and baseline
+2. [x] Register access as traits (`nv::bar`), a simulated GA104 (`nv::sim`), the probe moved into `nv`
+3. [x] The framebuffer layout (`FbLayout`)
+4. [x] `GspFwWprMeta`
+5. [x] Radix3 page tables for the GSP image
+6. [x] Falcon operations over the traits
+7. [x] Booter: signature by fuse version, SEC2 load plan
+8. [x] The whole boot as a dry run -- split:
+   - 8a. [x] `nv::boot` end to end on the host, real files, transcript
+   - 8b. [x] `user/nvidia` dry run in ring 3, PASS line, `nvidia-test`
+9. [x] GSP message queues
+10. [x] The first RPCs, encoded (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY`)
+11. [x] What arming would take (design note)
+12. [x] Write-up (numbered section, README, full suites)
+
+Baseline (item 1, 2026-12-05):
+- **Choice:** the branch is cut from 5ab9b9a, not the shared checkout's HEAD
+  dcf1ff1. dcf1ff1 does not build as committed: its `Cargo.lock` has three
+  damaged `[[package]]` entries (cargo refuses it), `net::start(grants_task)`
+  sits inside a doc comment in `kernel/src/main.rs`, and `corrode_abi::net`
+  does not resolve; the repair is in the shared checkout's uncommitted
+  changes, which are someone else's. 5ab9b9a is the last commit recorded as
+  passing (381 host tests, 26 boot tests), it holds stage one (0ae4cbb), and
+  the other worktrees (`CorrodeOS-gui`, `CorrodeOS-qol`) stand on it too.
+- `./corrode test`: 381 passed, 0 failed, 6 ignored (`corrode-nv`: 15).
+- `./corrode boot-test` (GPU=std), the `nvidia :` lines:
+  ```
+  nvidia     : no card; starting the driver for its 4 firmware file(s) alone
+  nvidia     : hand the driver what it may look at, read-only      PASS
+  nvidia     : booter_load: 59 KiB for SEC2 (engines 0x1, ucode 3), 2 signature(s), fuse version 1
+  nvidia     : booter_unload: 39 KiB for SEC2 (engines 0x1, ucode 3), 2 signature(s), fuse version 1
+  nvidia     : bootloader: RISC-V, 10 KiB code, 4 KiB data
+  nvidia     : gsp: GSP-RM image 60 MiB, 4096 bytes of Ampere signatures
+  nvidia     : ring 3 parsed every firmware file it was handed     PASS
+  nvidia     : no card was handed over; nothing more to look at
+  ```
+
+Item 2 (2026-12-05, done 16:54): `nv::bar` (`BarRead`, `BarWrite: BarRead`),
+`nv::sim` (behind `cfg(test)` or the `sim` feature, which nothing enables
+yet), `nv::probe` (`identify`, `read_vbios`, over `BarRead`); `user/nvidia`
+wraps its `Mmio` in `Bar0`, which implements `BarRead` alone, and calls the
+probe. The hand-built VBIOS moved from `tests.rs` to `sim::build_vbios` so the
+simulator (and a later ring-3 dry run) can carry it.
+- How the split is checked: (1) a `compile_fail` doctest in `bar.rs` hands a
+  `BarRead`-only type to a function bounded on `BarWrite` (E0277), beside an
+  identical one that compiles with both; (2) `only_the_simulator_can_be_written`
+  walks every `.rs` file in the workspace and asserts the only `impl ... BarWrite
+  for` is in `nv/src/sim.rs`, and that `user/nvidia/src` has no `.write8/16/32/64(`
+  and no mention of `BarWrite`.
+- `probing_the_simulator_finds_a_ga104_and_writes_nothing`: GA104, 8192 MiB,
+  progress 0xff, the VBIOS read back byte for byte, FWSEC descriptor at 0x200;
+  the access log holds zero writes and only reads of the five identity
+  registers (in Nova's order) and the PROM window.
+- **Choice:** the simulator has no heap: a fixed 512-entry register file and a
+  `Recorder` trait (`Tally` counts, a `Vec` in host tests keeps every access),
+  so the same simulator can run in ring 3 later, where `user/nvidia` has no
+  heap pool.
+- **Choice:** `BarRead::read32` answers `DEAD` for misaligned or out-of-range
+  offsets instead of panicking as `Mmio` does; the real `Bar0` checks first.
+- Ran: `./corrode test` 390 passed, 0 failed, 6 ignored (`corrode-nv` 22 unit +
+  2 doc); `./corrode boot-test` the same `nvidia :` lines, 206 PASS, no FAIL.
+
+Item 3 (2026-12-05): `nv::fb` -- `FbLayout::new(chipset, fb_size, vga,
+bootloader_size, elf_size)`, `wpr2_heap_size`, `read_inputs` (three reads,
+GA102+). Pure arithmetic with checked subtraction: too little memory is
+`TooSmall`, a zero size `Empty`, never a panic or a wrap.
+- References: Nova **v6.18's `FbLayout` has only `fb`, `vga_workspace` and
+  `frts`**; the boot, ELF, WPR2-heap, WPR2 and non-WPR-heap regions follow
+  Nova v6.19 (`fb.rs`, `gsp/fw.rs`), whose `FIRMWARE_VERSION` is still
+  `570.144`. Constants from OpenRM `gsp_fw_heap.h`; order and alignments
+  checked against `kgspCalculateFbLayout_TU102`. Disagreements, written in
+  `fb.rs`: OpenRM also ends WPR2 below an MMU range the VBIOS may lock, and
+  caps the heap differently (Nova clamps below 280 MiB); followed Nova.
+- Tests (`fb_tests.rs`, 7): the 8 GiB GA104 layout worked by hand in a
+  comment (heap 127 MiB, WPR2 0x1_f410_0000..0x1_fff0_0000, 190 MiB); the
+  VGA-workspace register's four cases; heap growth and clamps (LIBOS2 and 3);
+  errors for 0, 512 KiB, 2 MiB, 128 MiB and `u64::MAX`-sized images, and the
+  smallest memory that fits (132 MiB); a sweep of ~800 layouts checked
+  ordered, aligned and non-overlapping; `read_inputs` against the simulator
+  (5 reads, 0 writes); and the real `570.144` files, whose sizes (0x6000,
+  0x3c9_9000) give exactly the hand-worked layout.
+- New `make nv-test` (`./corrode nv-test`): `corrode-nv`'s tests with
+  `--nocapture`, to see what the real-file tests print.
+- Ran: `./corrode test` 397 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  29 + 2 doc passed, the real-file layout printed. No boot path changed.
+
+Item 4 (2026-12-05, done 17:03): `nv::wpr` -- `GspFwWprMeta::new(layout,
+elf_size, bootloader_size, &RiscvDescriptor, signature_size, Sysmem)`,
+`encode() -> [u8; 256]` (every byte written, unions and padding zero) and
+`decode`, which refuses short input, the wrong magic and an unknown revision.
+Layout from OpenRM `gsp_fw_wpr_meta.h`; values as Nova v6.19's
+`GspFwWprMeta::new` fills them (v6.18 has none), matching OpenRM's
+`kgspCalculateFbLayout_TU102`.
+- **Choice:** the offsets are checked against the header itself, not against
+  numbers copied from it: `nv/src/c_layout.rs` (test only) lays out a C
+  `typedef struct` as x86_64 C does (Nv* scalars, arrays, `#define` lengths,
+  nested and anonymous unions). It reads `ref-ogkm/` in the worktree -- a copy,
+  ignored like `firmware/`, never committed -- and skips with a note without it.
+  All 34 named fields and the 256-byte size match.
+- Tests (`wpr_tests.rs`, 4, plus `c_layout`'s own): offsets and size against
+  the header; the 8 GiB layout encoded field by field; every truncation and
+  every single-byte corruption of the 256 bytes either refused or read back
+  unchanged; the meta for the real files (signatures 4096 bytes).
+- Ran: `./corrode test` 402 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  34 + 2 doc, header check printed "all at the offsets ref-ogkm's header gives".
+
+Item 5 (2026-12-05, done 17:06): `nv::radix3` -- `Shape::for_size` (pages per
+level, bottom up, level 0 must be one page), `build(shape, tables_at,
+data_page, out)` (the three levels contiguous, as OpenRM lays them out; no
+allocation), and `resolve`, which walks the tables as the bootloader would,
+checking every offset. Sources: Nova v6.19 `firmware/gsp.rs` (`map_into_lvl`;
+v6.18 has none) and OpenRM `kgspCreateRadix3_IMPL`.
+- **Disagreement:** Nova writes only level 0's first entry; OpenRM writes one
+  per level-1 page. Same for any image under 1 GiB; this follows OpenRM, the
+  general form.
+- Tests (`radix3_tests.rs`, 5): shapes at every boundary (1 byte, a page,
+  512 pages, 1 GiB, 512 GiB, past it); a 1101-page synthetic image with data
+  pages scattered backwards, every page resolved; buffers of the wrong size;
+  corrupted and cut-short tables resolve to nothing (or, a page off, to the
+  wrong page -- it cannot tell), never a panic; the real image: 0x3c9_9000
+  bytes = 15513 data pages, 31 level-2, 1 level-1, 1 level-0, 132 KiB of table,
+  first and last entries of each level and the first and last byte resolved.
+- Ran: `./corrode test` 407 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 6 (2026-12-05): `nv::falcon` -- `Falcon::new` (HWCFG1/HWCFG2 checks,
+reads only), `reset` (engine reset pulse, falcon core select, scrubbing,
+`RM` = `BOOT_0`), `dma_load` (FBIF set-up, IMEM then DMEM 256 bytes a
+transfer, the GA10x boot ROM parameters, `BOOTVEC`), `boot` (mailboxes,
+`CPUCTL` or its alias, wait for halt, mailboxes back), `mailboxes`, and
+`signature_fuse_version` (reads only). From Nova **v6.18** `falcon.rs`,
+`falcon/hal/ga102.rs`, `falcon/{gsp,sec2}.rs`, `regs.rs`, with Nova's
+deadlines; every wait asks a `Clock` and ends in `Error::Timeout(what)`.
+The simulator gained `FalconModel` (GSP and SEC2: reset completes, DMA goes
+idle, a started CPU halts and leaves set mailboxes; each can be made to
+hang) and `SimClock` (a fixed step per read).
+- **Choice:** `dma_load` checks both parts of the image before its first
+  write (Nova checks each as it goes), so an image that cannot load changes
+  nothing; and an address past 49 bits or an IMEM/DMEM offset past 24 bits
+  is refused rather than cut to fit the register field.
+- Tests (`falcon_tests.rs`, 7): reset + DMA load + boot of the GSP falcon
+  against a 33-write sequence written out by hand from Nova, register by
+  register; RISC-V core switched and `CPUCTL_ALIAS` used on SEC2; each of the
+  four waits hung in turn, ending at its deadline (20 ms, 10 ms, 2 s, 2 s)
+  after a bounded number of polls; reset-ready never showing is not fatal (as
+  in Nova); unknown HWCFG1 values and missing RISC-V refused with zero writes;
+  seven bad images refused with zero writes; the fuse version (highest bit,
+  per engine and ucode id, refusals) with zero writes.
+- Ran: `./corrode test` 414 passed, 0 failed, 6 ignored; `./corrode nv-test`
+  46 + 2 doc. No boot path changed.
+
+Item 7 (2026-12-05, done 17:14): `nv::booter` -- `Booter::parse` (the load
+plan: app 0 to IMEM at 0, the data to DMEM at 0, boot ROM parameters with
+`pkc_data_offset` counted from the data), `fuse_version` (SEC2's fuse, reads
+only), `signature` (fuses 0 -> the last; otherwise the file's version minus
+the chip's), `patch` (payload copied with the signature at
+`patch_location`), `load_image`, and `run` on SEC2 (reset, DMA load, boot
+with the `GspFwWprMeta` address in mailboxes 0 and 1; mailbox 0 must be 0,
+else `Refused`). From Nova v6.18 `firmware/booter.rs`; the run from v6.19
+`gsp/boot.rs` (v6.18 stops before it).
+- Hardening: `HsFirmware::parse` (stage one) now adds header offsets with
+  `checked_add`. It could not overflow in practice -- each base is read
+  before it is added to, so it already lay inside the file -- but no longer
+  depends on that order.
+- Tests (`booter_tests.rs`, 6): a Booter file built by hand (plan, signature
+  choice for fuses 0..3 and `u32::MAX`, patch byte for byte, an unsigned file
+  copied as is); the fuse read from the simulator with zero writes; a run on
+  the simulated SEC2 (only SEC2 registers written, the DMEM base, the boot ROM
+  values, the last four writes: `BOOTVEC`, both mailboxes, `CPUCTL`) and a
+  refusal; every byte of the headers corrupted five ways and every
+  truncation; the real `booter_load`: payload 0xec00, IMEM 0x100+0x8900, DMEM
+  0x8a00+0x6200, pkc data 0x10, SEC2, ucode 3, 2 x 384-byte signatures,
+  patched for every fuse version it has, and run on the simulated SEC2: 137
+  IMEM and 98 DMEM transfers, 723 register writes.
+- Ran: `./corrode test` 420 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 8a (2026-12-05, done 17:19): `nv::boot::boot_gsp(bar: &mut impl
+BarWrite, clock, files, buffers, placement, report)` -- the boot in Nova
+v6.19 `Gsp::boot`'s order: identify, VBIOS, `FbLayout`, FWSEC-FRTS on the GSP
+falcon (WPR2 must not exist; FRTS command and fuse-chosen signature patched
+in; mailbox 0 must come back 0; then `NV_PBUS_SW_SCRATCH(0xe)` and WPR2's
+bounds checked against the layout), radix3 tables, `GspFwWprMeta`, GSP falcon
+reset and boot with the LIBOS address, Booter-load on SEC2, `FALCON_OS`, and
+a 5 s wait for the RISC-V core's `active_stat`. Buffers are the caller's (no
+heap); bus addresses are a `Placement` (`DRY_RUN`: made up). `Report` says
+how far it got and what it found; failures say the step.
+- The simulator's card side is **scripted, not emulated**
+  (`Sim::script_gsp_boot`): WPR2 appears over FRTS when the GSP falcon is
+  first started, and the RISC-V core goes active when SEC2 is; `FalconModel`
+  gained `script` (effects on the n-th start). The fuses read version 1.
+- Tests (`boot_tests.rs`, 4): end to end with firmware built by hand (an
+  ELF with `.fwimage`/`.fwsignature_ga10x`, a bootloader `nvfw`, the Booter
+  of item 7) -- every milestone write in order, writes only in the GSP and
+  SEC2 falcon windows; end to end with the **real files**, the same, and a
+  transcript written to `build/nvidia-dry-run.log` (1061 lines, every
+  register named, the 2817 PROM reads folded into one line): 3877 accesses,
+  3115 reads, 762 writes, last step `done`; ten failures, each stopping at
+  its step (dead card, WPR2 already there, no signature for the fuse, FWSEC
+  error, FRTS error, no WPR2, WPR2 misplaced, Booter refused, SEC2 hung,
+  RISC-V never active), with zero writes where it stops before writing;
+  buffers too small and files cut short: errors, no panics.
+- Ran: `./corrode test` 424 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+
+Item 8b (2026-12-05, done 17:23): with no card, `user/nvidia` runs
+`corrode_nv::boot::boot_gsp` in ring 3 against `nv::sim` (the `sim` feature,
+turned on by `user/nvidia` alone; the kernel does not depend on `nv`), with
+the real firmware blobs it was handed and buffers in statics (it has no
+heap). Its recorder counts reads, writes, and writes outside the two falcon
+windows; PASS needs the last step reached and none of those. New boot test
+`nvidia-test` (no `abi/` slot or endpoint taken; the name was free in every
+worktree): the dry-run PASS line, and no `nvidia` FAIL; it says SKIP when the
+boot medium has no firmware.
+- `./corrode nvidia-test` (GPU=std):
+  ```
+  nvidia     : dry run: 3115 reads, 762 writes (0 outside the falcons), last step done
+  nvidia     : ring 3 booted a simulated GA104, end to end         PASS
+  nvidia-test: ring 3 dry run of the GSP boot reached its end    PASS
+  nvidia-test: no nvidia check failed                          PASS
+  ```
+  The same counts as the host run with the same files.
+- Ran: `./corrode test` 424 passed, 0 failed, 6 ignored (the write-split
+  test still finds no `.write32(` or `BarWrite` in `user/nvidia`);
+  `./corrode boot-test` 207 PASS (206 + this one), no FAIL.
+
+Item 9 (2026-12-05): `nv::msgq` -- the shared region as Nova v6.19 lays it
+out (`GspMem`: a self-mapping page-table page, then the CPU and GSP queues,
+each a header page and 63 pages of ring; 129 pages), `init` (page table and
+the CPU queue's `msgqTxHeader`), `checksum` (OpenRM's `_checkSum32`: XOR of
+little-endian 64-bit words, halves XORed), and an `Endpoint` per side with
+its sequence numbers: `send` (element + RPC header + payload, may wrap the
+ring, checksum set so the message sums to zero, write pointer advanced modulo
+63), `receive` (refuses, and leaves in place: a pointer of 63 or more, a
+length outside 80 bytes..16 elements, an `elemCount` that does not match it,
+fewer elements waiting than it needs, a bad checksum, a bad signature, an
+out-of-order sequence number, a buffer too small), `free`, `waiting`.
+Sources: Nova v6.19 `gsp/cmdq.rs`, `gsp/fw.rs` (v6.18 has no queues);
+OpenRM `message_queue_priv.h`, `msgq_priv.h`, `msgq.c`,
+`message_queue_cpu.c`, `g_rpc-message-header.h`, `rpc_headers.h`.
+- **Disagreement:** Nova v6.19's `advance_cpu_write_ptr` wraps with
+  `& MSGQ_NUM_PAGES` (a 0x3f mask) where its reads and OpenRM's
+  `msgqTxSubmitBuffers` wrap modulo 63; after slot 62 the mask stores 63,
+  which OpenRM's `msgqRxGetReadAvailable` reads as nothing waiting. **Followed
+  OpenRM** (modulo 63); the wraparound test checks no pointer ever reaches 63.
+- **Choice:** `receive` also checks the signature and that `elemCount` matches
+  the length (OpenRM checks length, checksum and sequence; Nova only length
+  and checksum); and a refused message is left unconsumed, as OpenRM's retry
+  loop leaves it.
+- `c_layout` learned `typedef union`, type aliases, pointers, `const` and
+  `volatile`, flexible arrays, `NV_DECLARE_ALIGNED(decl, n)` (first left out --
+  the element came to 76 bytes, not OpenRM's 80, which is how it was caught),
+  and skipping typedefs it cannot lay out (function pointers) instead of
+  failing the header.
+- Tests (`msgq_tests.rs`, 8): `GSP_MSG_QUEUE_ELEMENT` (80), `rpc_message_header_v`
+  (32), `msgqTxHeader` (32) and `msgqRxHeader` (4) offsets and sizes against
+  the headers; the region and TX header as Nova sets them; the checksum
+  against OpenRM's word XOR, and a sent message summing to zero; a loopback
+  "GSP" (this code, other side) receiving a command and answering it; 500
+  round trips of 0..16-element messages, wrapping the ring over 20 times,
+  pointers always below 63; a full ring (62 elements, one left empty) and a
+  too-large payload; every byte of a two-element message changed -- each
+  refused and left in place -- and short, out-of-range-pointer, bad-length,
+  bad-count, out-of-order and too-small-buffer cases; 300 rings of random
+  garbage received without a panic.
+- Ran: `./corrode test` 432 passed, 0 failed, 6 ignored; `./corrode nv-test`.
+  No boot path changed.
+
+Item 10 (2026-12-05): `nv::rpc` -- `SystemInfo::encode` (`GspSystemInfo`,
+928 bytes: BAR0/1/3 addresses, bus-device-function, `maxUserVa`, the PCI
+config mirror, device/subsystem/revision ids; everything else zero, as Nova
+v6.19's `GspSetSystemInfo::init` leaves it) and `encode_registry`
+(`PACKED_REGISTRY_TABLE` + DWORD `PACKED_REGISTRY_ENTRY`s + NUL-terminated
+keys; `NOVA_REGISTRY` holds Nova's three keys), with function numbers 72 and
+73. Encoding only. Layouts from OpenRM `gsp_static_config.h`, `g_os_nvoc.h`,
+`gpu_acpi_data.h`, `g_chipset_nvoc.h`; numbers from `rpc_global_enums.h`.
+- **Disagreements** (OpenRM `RmPackageRegistry` / `regCopyEntriesToPackedBuffer`
+  vs Nova v6.19 `SetRegistry`; v6.18 has neither): the table's `size` -- OpenRM
+  counts the whole table including its 8-byte header (117 for Nova's keys),
+  Nova only the entries and strings (109); a DWORD entry's `length` -- OpenRM 4,
+  Nova 0. **Followed OpenRM**, whose GSP-RM reads the table. Neither has been
+  sent to a card, so which one GSP-RM actually minds is not known.
+- `c_layout` learned scalar aliases (`typedef NvU32 NV_STATUS;`); fed six
+  headers, it lays out `GspSystemInfo` with `BUSINFO` (10), `ACPI_METHOD_DATA`
+  (676 -- worked by hand too) and `GSP_VF_INFO` (40) inside it.
+- Tests (`rpc_tests.rs`, 5): every offset used and every size against the
+  headers, and 72/73 against `rpc_global_enums.h`; the system info for a
+  made-up 3060 Ti on a bus, every other byte zero and nothing written past
+  928; Nova's registry byte for byte (117 bytes, names at 56/76/98); buffers
+  one byte short and empty/NUL keys refused, an empty table; both sent down
+  the command queue in Nova's order and received intact by a loopback GSP
+  (functions 72 and 73, sequences 0 and 1, one element each).
+- Ran: `./corrode test` 437 passed, 0 failed, 6 ignored; `./corrode nv-test`. No boot path
+  changed.
+
+Item 11 (2026-12-05): **what arming would take** -- a design note, no code.
+Nothing below is built; nothing in the tree enables a write to a card.
+
+*What a write stage needs that stage one is not given.* Today the driver
+holds the card's configuration space and BAR0 with READ alone (`abi::nvidia`
+slots 2 and 3), a 256-page buffer for the VBIOS, and the firmware blobs. To
+boot GSP for real it would also need:
+- **BAR0 with WRITE** -- the step that changes everything. In code, a second
+  wrapper beside `Bar0` that implements `BarWrite` over a writable mapping;
+  the tripwire test (`only_the_simulator_can_be_written`) would have to be
+  loosened for it, and that diff is where review should look hardest.
+- **Configuration-space WRITE** for the command register (memory decoding,
+  bus mastering): `SYS_CONFIG_WRITE` exists, with a kernel list of registers
+  a driver may write.
+- **DMA memory**: pages the card reads, with their bus addresses
+  (`SYS_PHYSICAL` exists, on a memory capability with WRITE). Roughly 61 MiB:
+  the GSP-RM image (15513 pages, need not be contiguous -- that is what radix3
+  is for), the radix3 tables (33 pages), and small pieces that must each be
+  contiguous and 256-byte aligned: FWSEC's ucode, Booter's payload (0xec00),
+  the bootloader, the signatures, the `GspFwWprMeta`, the LIBOS arguments,
+  the 129-page queue region, and a sysmem flush page.
+- **An interrupt**, eventually: Nova v6.19 polls the message queue, so the
+  first run would not need one.
+- A clock it already has (`SYS_CLOCK`, for the `Clock` trait).
+
+*How `grant` would hand them out.* Section 101's `grant` asks the person
+through a prompt no program can answer and, on Allow, issues one capability
+into the *asking* task's own slot. Arming fits that shape with two changes,
+both security-relevant and so not decided here:
+- a new grant, say `grant gpu-write`, whose wording names the card
+  (`10de:2489 at 01:00.0`) and says the machine may hang; on Allow the
+  service issues BAR0 READ_WRITE, configuration WRITE, a DMA pool and later
+  the interrupt -- **to the NVIDIA driver's task, not to the terminal** that
+  asked, which 101's service does not do today (it would need a way to name
+  a third task);
+- a refusal with no prompt when the card is the one the boot framebuffer
+  lives on (the firmware's framebuffer inside this card's BAR1): the card
+  that draws the desktop is never offered.
+A second lock belongs in the build: the writable `Bar0` exists only under a
+`user/nvidia` feature (`armed`) that no default image turns on, so an image
+someone did not mean to arm cannot be armed by any prompt.
+
+*What a first real run needs from the user.* A machine whose display is not
+on this card: a second GPU (or the CPU's) driving the screen and the 3060 Ti
+idle, or a headless machine holding it. Corrode on bare metal -- QEMU cannot
+see the card without VFIO, which this work kept off the host entirely. A
+serial console or network log to read the transcript from, since the screen
+may not survive. And readiness to **power-cycle**: WPR2 stays carved out
+until the GPU is reset (Nova refuses to run FWSEC-FRTS while it exists), and
+a hung GSP or falcon may not come back from anything less than power off.
+
+*What could go wrong.*
+- **DMA with no IOMMU.** Corrode programs no IOMMU, so a falcon given a wrong
+  bus address reads or writes whatever host memory is there -- kernel memory
+  included. This is the largest risk and is not one the read/write split
+  covers. Before arming: either the IOMMU, or bus addresses as a type only a
+  pinned DMA pool can make, checked against the pool on every use.
+- **FRTS in the wrong place.** A layout mistake puts WPR2 over memory
+  something else uses, until a GPU reset. The checks after FWSEC (error code,
+  WPR2's bounds against the layout) are written; they catch it after the fact.
+- **Booter refusing** -- benign, it says so in mailbox 0 -- or accepting a
+  meta that is subtly wrong and locking WPR2 around the wrong ranges.
+- **Register writes to the wrong offset** on a live card can hang the bus. The
+  sequences match our reading of Nova and OpenRM; no card has confirmed one.
+- **Reads that never complete** to a powered-down engine can stall PCIe;
+  there is no bus-level timeout here.
+- **Timing.** The simulator answers at once; real FWSEC and Booter take
+  milliseconds. The deadlines are Nova's and have not been measured here.
+- **What is not written yet**, without which a real boot cannot finish: the
+  sysmem flush page (Nova registers it before any falcon reset), the LIBOS
+  arguments (`LibosMemoryRegionInitArgument`) and `GSP_ARGUMENTS_CACHED`, the
+  CPU sequencer GSP-RM asks for (`GSP_RUN_CPU_SEQUENCER`), the wait for
+  `GSP_INIT_DONE`, and the unload path (`booter_unload`).
+- GSP-RM's messages are input from a signed but opaque program; `nv::msgq`
+  already treats them as hostile bytes.
+
+Item 12 (2026-12-05, done 18:34): section 130 below, the README's NVIDIA
+section, and the full suites. **Loop complete: every item ticked, before
+the wrap-up time (21:26).**
+
+## 130. NVIDIA, stage two: the GSP boot as tested code, run only against a simulated card
+
+**Written, never run on the card.** Stage one (0ae4cbb) identified a GA104,
+read its VBIOS and parsed the firmware, all read-only. Stage two writes the
+rest of the road -- FWSEC-FRTS -> Booter on SEC2 -> GSP start -> the message
+queues -- as code in `nv/`, tested on the build host against a simulated card
+and, as a dry run, in ring 3 under QEMU. No register of any card has been
+written. Branch `nvidia`, cut from 5ab9b9a (see the loop state's first
+**Choice:** -- the shared checkout's HEAD dcf1ff1 does not build). The
+number 130 was taken because `qol` was at 117 and still adding sections in
+order; 118 would have collided before a merge.
+
+**Built** (`nv/src/`; module comments cite the Nova and OpenRM file, struct
+and function each layout and sequence came from):
+- `bar`: `BarRead` and `BarWrite: BarRead`. `probe`: stage one's look,
+  moved out of `user/nvidia`, over `BarRead`.
+- `sim` (host tests, or the `sim` feature that only `user/nvidia` turns on):
+  a register file with GA104's identity, 8 GiB, the hand-built VBIOS behind
+  the PROM window, falcon models for GSP and SEC2 (reset finishes, DMA goes
+  idle, a started CPU halts and leaves set mailboxes; each can be made to
+  hang; scripted effects on the n-th start), a stepping clock, and a log of
+  every access.
+- `fb` (`FbLayout`), `wpr` (`GspFwWprMeta`), `radix3`, `falcon` (reset, DMA
+  load, GA10x boot ROM parameters, boot, fuse version; every wait has a
+  deadline), `booter` (signature by fuse version, patch, SEC2 plan and run),
+  `boot` (the whole sequence), `msgq` (the shared queues, checksum, sequence
+  numbers, wraparound), `rpc` (`GSP_SET_SYSTEM_INFO`, `SET_REGISTRY` as
+  bytes).
+- `user/nvidia`: with no card, runs `boot::boot_gsp` against the simulator
+  with the real firmware blobs and prints a PASS line. `make nvidia-test`,
+  `make nv-test` (the crate's tests with their output).
+- Test-only `c_layout`: lays out C structs from OpenRM's headers (Nv* types,
+  arrays, `#define` lengths, nested and anonymous unions, aliases, pointers,
+  `NV_DECLARE_ALIGNED`) so layouts are checked against the header itself.
+
+**How it was checked.**
+- The read/write split: `user/nvidia`'s BAR0 wrapper implements `BarRead`
+  alone; a `compile_fail` doctest shows a `BarRead`-only type cannot be handed
+  to code bounded on `BarWrite` (E0277, beside one that compiles); a host test
+  reads every `.rs` in the workspace and finds exactly one `impl ... BarWrite
+  for` (in `nv/src/sim.rs`) and no `.write8/16/32/64(` or `BarWrite` in
+  `user/nvidia`. The driver's capabilities are still READ alone: `abi/` and
+  the kernel's grant are unchanged. Probing the simulator logs zero writes.
+- Layouts against OpenRM's headers (when `ref-ogkm/` is checked out):
+  `GspFwWprMeta` (256 bytes, 34 fields), `GSP_MSG_QUEUE_ELEMENT` (80),
+  `rpc_message_header_v` (32), `msgqTxHeader` (32), `msgqRxHeader` (4),
+  `GspSystemInfo` (928), `PACKED_REGISTRY_ENTRY` (16), `PACKED_REGISTRY_TABLE`
+  (8), and RPC functions 72/73.
+- Arithmetic worked by hand: the 8 GiB GA104 layout (heap 127 MiB, WPR2
+  0x1_f410_0000..0x1_fff0_0000), which the real files' sizes reproduce.
+- Exact write sequences: falcon reset + DMA load + boot against 33 writes
+  written out from Nova by hand; every wait hung in turn and ending at its
+  deadline.
+- The real `570.144` files: radix3 over the 0x3c9_9000-byte image (15513
+  pages, 33 pages of table); `booter_load` patched for every fuse version it
+  has and run on the simulated SEC2 (137 IMEM + 98 DMEM transfers); the whole
+  boot on the host reaching its last step in 3877 accesses (3115 reads, 762
+  writes, all in the two falcon windows), transcript in
+  `build/nvidia-dry-run.log`; the same counts in ring 3 under QEMU.
+- Hostile input: every parser and decoder cut short and corrupted a byte at a
+  time; message-queue elements changed at every byte refused and left in
+  place; random rings received without a panic.
+
+**What a pass means.** The code does what our reading of Nova and OpenRM
+says. The simulator's side of the boot -- WPR2 after FWSEC, the RISC-V core
+after Booter -- is scripted; nothing here shows a card would accept any of it.
+
+**Counts.**
+- Before (5ab9b9a): `./corrode test` 381 passed, 0 failed, 6 ignored
+  (`corrode-nv` 15).
+- After (this branch): `./corrode test` **437 passed, 0 failed, 6 ignored**
+  (`corrode-nv` 69 unit + 2 doc).
+- Boot suite, all 53 `*-test` targets, one at a time, `GPU=std` then
+  `GPU=virtio`: `nvidia-test` 5 PASS / 0 FAIL and `boot-test` 207 (std) /
+  214 (virtio) PASS, 0 FAIL, on both. First run: std 46 of 53 clean, virtio 51
+  of 53. Rerun alone, every failure passed except `rekey-test` (usb,
+  settings, minimize, dock, store, prompt on std; menu on virtio -- input
+  tests driven through the QEMU monitor, run while other agents' QEMUs were
+  busy). `rekey-test` fails two of its three checks on both GPUs **and
+  identically on untouched 5ab9b9a** (`desktop : task 0 is not Settings; the
+  passcode is not its to change`): pre-existing, not from this branch, not
+  investigated further. `perf-test` and `terminal-test` print no verdict line.
+
+**Choice:**
+- Cut from 5ab9b9a, not dcf1ff1, which does not build as committed.
+- Nova v6.18 has only `FbLayout`'s first three regions and the FWSEC/falcon
+  half; everything after follows Nova v6.19 (same `570.144` files) and OpenRM.
+- Where they disagree, written in the module: **followed OpenRM** for the
+  message-queue write pointer (Nova v6.19 masks with 0x3f, storing 63, which
+  OpenRM's reader treats as nothing waiting), the registry table's `size`
+  (whole table) and a DWORD entry's `length` (4), and radix3's level 0 (all
+  entries); **followed Nova** for WPR2's end (no MMU-lock term) and the heap
+  clamp.
+- The simulator has no heap, so the same code runs in ring 3; `dma_load`
+  checks an image fully before its first write; offsets too wide for a field
+  are refused, not cut.
+
+**Open:**
+- What arming would take is a design note (loop state, item 11), with no
+  code: BAR0 and configuration WRITE, about 61 MiB of DMA memory, an
+  interrupt later; a `grant` that issues to the driver's task and never offers
+  the display's card; an `armed` build feature; and first of the risks, DMA
+  with no IOMMU.
+- Which of Nova's or OpenRM's registry values GSP-RM actually minds: unknown
+  until a card says.
+- `rekey-test`, above.
+
+**Known gap:** none of this has run on a card. Not written: the sysmem flush
+page, the LIBOS arguments and `GSP_ARGUMENTS_CACHED`, the CPU sequencer, the
+wait for `GSP_INIT_DONE`, the unload path, FWSEC v2 (Turing), VBIOS reads
+other than the PROM window, and any IOMMU.

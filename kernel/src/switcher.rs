@@ -11,7 +11,8 @@
 
 use alloc::vec::Vec;
 
-use corrode_render::anim::{Animation, Ease, Fx, Spring};
+use corrode_render::anim::{Animation, Fx};
+use corrode_render::motion::Name;
 use corrode_render::scene::{Layer, LayerId, Scene};
 use corrode_render::{Color, Rect, Renderer};
 use corrode_theme::Theme;
@@ -81,7 +82,6 @@ impl Switcher {
         size: u32,
         entries: Vec<Entry>,
         picked: usize,
-        now: u64,
     ) -> Option<Self> {
         let slot = size + 2 * AROUND;
         let count = entries.len() as u32;
@@ -91,11 +91,7 @@ impl Switcher {
         let y = (screen.height as i32 - height as i32) / 2;
         let mut layers = Vec::new();
 
-        let mut pane = crate::input::pane(Rect::new(x, y, width, height), 22, theme);
-        let ms = theme.ms(120);
-        if ms > 0 {
-            pane.opacity = Animation::ease(now, ms, Fx::ZERO, Fx::from_int(255), Ease::Out);
-        }
+        let pane = crate::input::pane(Rect::new(x, y, width, height), crate::input::card_radius(theme), theme);
         layers.push(scene.add(pane)?);
 
         let (left, top) = (x + PAD as i32, y + PAD as i32);
@@ -175,7 +171,7 @@ impl Switcher {
         let slot = self.size + 2 * AROUND;
         let x = Fx::from_int(self.left + (self.picked as u32 * slot) as i32);
         if let Some(layer) = scene.layer_mut(self.highlight) {
-            layer.x = layer.x.retarget(now, x, Spring::SNAPPY);
+            layer.x = crate::look::motion(Name::SwitcherStep).retarget(&layer.x, now, x);
         }
         self.name(scene);
     }

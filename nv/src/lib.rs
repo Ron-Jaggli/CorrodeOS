@@ -26,11 +26,23 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bar;
+pub mod boot;
+pub mod booter;
 pub mod chip;
+pub mod falcon;
+pub mod fb;
 pub mod firmware;
 pub mod fwsec;
+pub mod msgq;
+pub mod probe;
+pub mod radix3;
 pub mod regs;
+pub mod rpc;
+#[cfg(any(test, feature = "sim"))]
+pub mod sim;
 pub mod vbios;
+pub mod wpr;
 
 /// Read a little-endian `u16` at `at`, or `None` past the end.
 pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -59,4 +71,24 @@ pub(crate) fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
+mod boot_tests;
+#[cfg(test)]
+mod booter_tests;
+#[cfg(test)]
+mod c_layout;
+#[cfg(test)]
+mod falcon_tests;
+#[cfg(test)]
+mod fb_tests;
+#[cfg(test)]
+mod msgq_tests;
+#[cfg(test)]
+mod radix3_tests;
+#[cfg(test)]
+mod rpc_tests;
+#[cfg(test)]
+mod sim_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wpr_tests;

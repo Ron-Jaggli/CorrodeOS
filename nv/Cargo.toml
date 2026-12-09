@@ -4,4 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The simulated card (`sim`): a register file that may be written. Host tests
+# have it regardless; a ring-3 dry run turns it on. The kernel never does.
+sim = []
+
 [dependencies]

@@ -83,7 +83,10 @@ fn draw(window: &mut Window, clock: &Clock) -> u64 {
     // Clear: the desktop's glass, the whole screen of it, is the backdrop.
     window.fill(0, 0, width, height, CLEAR);
     let text = rgb(theme.text());
-    let soft = if theme.dark { 0xb0ff_ffff } else { 0xc000_0000 };
+    // The button the hint sits on: a wash *against* the text, not with it.
+    // White text on a light wash over a bright wallpaper was about 2:1;
+    // on this it is above 7:1 over the brightest part of the aurora.
+    let soft = if theme.dark { 0x8c00_0000 } else { 0x73ff_ffff };
     let centre = |window: &mut Window, y: i32, line: &str, style: Style, color| {
         let x = (width as i32 - width_of(line, style) as i32) / 2;
         window.text(x, y, line, style, color);

@@ -13,7 +13,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use corrode_render::anim::{Animation, Ease, Fx};
+use corrode_render::anim::{Animation, Fx};
 use corrode_render::scene::{Content, Layer, LayerId, Scene};
 use corrode_render::{Color, Rect, Renderer};
 use corrode_text::{Coverage, Style};
@@ -129,15 +129,10 @@ impl Spotlight {
         scene: &mut Scene<N>,
         theme: &Theme,
         dock: Option<&Dock>,
-        now: u64,
     ) -> Option<Self> {
         dock?;
         let x = (scene.screen().width as i32 - WIDTH as i32) / 2;
-        let mut pane = crate::input::pane(Rect::new(x, TOP, WIDTH, FIELD), 16, theme);
-        let ms = theme.ms(140);
-        if ms > 0 {
-            pane.opacity = Animation::ease(now, ms, Fx::ZERO, Fx::from_int(255), Ease::Out);
-        }
+        let pane = crate::input::pane(Rect::new(x, TOP, WIDTH, FIELD), crate::input::card_radius(theme), theme);
         let pane = scene.add(pane)?;
         let mut others = Vec::new();
         if renderer.upload_mask(GLASS_SRC, &magnifier()).is_ok() {
@@ -381,13 +376,5 @@ impl Spotlight {
             .chain([self.text, self.caret])
             .chain(self.highlight)
             .chain(self.rows.iter().copied())
-    }
-
-    /// Take the field down.
-    pub fn close<const N: usize>(self, scene: &mut Scene<N>) {
-        let ids: Vec<LayerId> = self.layers().collect();
-        for id in ids {
-            scene.remove(id);
-        }
     }
 }
