@@ -1,0 +1,29 @@
+[package]
+name = "verdigris-linux"
+version = "0.2.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Run Windows x86-64 console, GUI, and 3D programs on Linux: Verdigris's PE loader and Rust translation modules"
+rust-version = "1.88"
+
+# Not a member of CorrodeOS's workspace: that one builds a kernel for
+# x86_64-unknown-none, and this is an ordinary Linux program. It borrows
+# corrode-pe (the PE reader), corrode-view (path rules), corrode-text (glyphs),
+# and two of kernel32's source files as they are.
+[workspace]
+
+[[bin]]
+name = "verdigris"
+path = "src/main.rs"
+
+[dependencies]
+corrode-pe = { path = "../pe" }
+corrode-view = { path = "../view" }
+corrode-text = { path = "../../text" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

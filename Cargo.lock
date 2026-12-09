@@ -107,6 +107,7 @@ version = "0.0.1"
 dependencies = [
  "corrode-pe",
  "corrode-rt",
+ "corrode-text",
 ]
 
 [[package]]
@@ -133,10 +134,10 @@ dependencies = [
 ]
 
 [[package]]
-[[package]]
 name = "corrode-netstack"
 version = "0.0.1"
 
+[[package]]
 name = "corrode-nv"
 version = "0.0.1"
 
@@ -210,8 +211,8 @@ version = "0.0.1"
 dependencies = [
  "corrode-input",
  "corrode-line",
- "corrode-rt",
  "corrode-netstack",
+ "corrode-rt",
  "corrode-shell",
  "corrode-ui",
 ]
@@ -278,7 +279,6 @@ dependencies = [
 ]
 
 [[package]]
-[[package]]
 name = "corrode-virtio-net"
 version = "0.0.1"
 dependencies = [
@@ -287,6 +287,7 @@ dependencies = [
  "corrode-virtio",
 ]
 
+[[package]]
 name = "corrode-xhci"
 version = "0.0.1"
 dependencies = [

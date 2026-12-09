@@ -1,0 +1,8 @@
+#!/bin/sh
+# What a file manager runs for a double-clicked .exe: in a terminal, which
+# then stays open until you have read what the program said.
+verdigris "$@"
+code=$?
+printf '\n[verdigris: exited with %s. Press Enter to close]' "$code"
+read -r _
+exit "$code"

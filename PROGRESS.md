@@ -3897,6 +3897,155 @@ list were not rerun (untouched by this branch); some captured frames look
 torn (probably screendump vs present, unproven); no real hardware, only QEMU;
 no claim about perceived smoothness.
 
+## 103. Verdigris on Linux: the Windows layer as a program of its own, installable
+
+`verdigris/linux`, a crate of its own (not in the kernel workspace: that one
+builds for `x86_64-unknown-none`). It runs Windows x86-64 console programs on
+a Linux kernel: `corrode-pe` reads and checks the file, the loader maps it at
+its base (moved, every relocation checked, if that is taken), binds its imports
+to Rust functions in the `verdigris` binary, writes a TEB and PEB for `gs`,
+and runs it on a thread with the stack its header asks for (at least 8 MiB).
+
+**Reused as they are:** `corrode-pe`, `corrode-view` (path rules, wildcards,
+`C:\` naming), kernel32's `format.rs` and `text.rs` (included by path).
+**Copied and changed:** `msvcrt.rs`, `libc.rs`, `stdio.rs`. **Written for
+Linux:** `hostfs.rs` (the same pruned view over the live tree, with
+per-directory write permission), `k32.rs`, `process.rs`, `console.rs`,
+`loader.rs`, `sys.rs`. kernel32 on CorrodeOS is untouched.
+
+**Better for Linux than the CorrodeOS version:** standard input, the real
+environment, writable files where the person allows, `\r\n` out as `\n`,
+`GetConsoleMode` and `GetFileType` that tell a terminal from a pipe, buffered
+output, crash reports with exit status 128+signal, `--check` that names every
+missing import at once, no 10-second limit.
+
+**Installable:** `install.sh` (~/.local or `--system`, `--uninstall`),
+`make install` for packages, an Arch PKGBUILD, a man page, a `.desktop`
+launcher, and two opt-in extras (`--associate` for the file manager,
+`--binfmt` so `./prog.exe` runs). Installed on this machine to
+`~/.local/bin/verdigris`.
+
+**Checked:** 6 unit tests (the view) and 13 end-to-end tests that run Windows
+programs through the built binary: a Rust-made `tool.exe` (stdin to stdout
+through a pipe byte for byte, environment, current directory, write/append/
+delete/mkdir, read-only mode answering ERROR_WRITE_PROTECT, a hidden path
+answering ERROR_PATH_NOT_FOUND, exit codes, refusals) and CorrodeOS's C corpus
+(`build/c`): args, heap, printf, strings, stdout, bigstack, files, and
+fault.exe's crash. The corpus passes every check but two that are about
+CorrodeOS (no environment; 1 MiB of stack), which the test names as expected.
+`dir.exe` and `reader.exe` also run.
+**Open:** no threads (`CreateThread` is refused by name), no `LoadLibrary`, no
+`scanf`, no windows or DirectX; not a sandbox (native code); `hello.exe` (phase
+1, which calls CorrodeOS's `int 0x80` directly) is not meant to run here: on
+Linux `int 0x80` is the 32-bit system call gate, and its `eax = 2` is `fork`,
+so it forks and both copies crash, which is why the report prints twice. It
+shows plainly that the view is not a sandbox; only tried on this
+machine (Arch, x86-64, kernel 7.2), not on another distribution or under
+musl; the PKGBUILD and `--binfmt`/`--associate` paths were not run (the
+`.desktop` file validates; `make install` into a staging directory and
+`install.sh --prefix`/`--uninstall` were).
+
+## 104. Verdigris: a Windows program with windows runs on the desktop
+
+A program built for the GUI subsystem (`-mwindows`, PE `Subsystem` 2) now opens
+real windows in CorrodeOS's window server, draws in them with GDI, and hears
+the keys, the mouse, a timer and the close button as Windows messages.
+
+**The kernel half.** `corrode_pe::Pe::is_gui` reads the subsystem. `run_windows`
+gives such a program, and only such a program, a send-only window-server
+endpoint (`verdigris::WINDOWS`, slot 12; its windows land in slots 13-16): what
+every desktop program holds, nothing more. Its output goes to the kernel log, not
+to the terminal, and the watcher tells whoever ran it `log::END_WINDOWED` at
+once and does not stop it at the 10 s deadline (`win` says "opened a window"
+and goes on; Files says "Opened a window"). Three additions to the window
+server: `window::POINTER` (an `OPEN` flag) and `window::MOTION` (the pointer
+moved over it; only windows that ask are told, and a queued motion is replaced,
+not followed, so a pointer at rest wakes nobody); `window::DESTROY` (close one of
+my own windows and go on, owner-checked); and the window's number and the
+screen's size in `OPENED`'s words 2 and 3. The export table limit went from 256
+to 512 entries (kernel32 now offers 298).
+
+**The Rust half**, in kernel32's image, as `user32.dll` and `gdi32.dll`:
+`user.rs` (classes, `CreateWindowEx`, the message loop, `WM_PAINT`/`WM_TIMER`
+made when the queue is empty, key/mouse/wheel/focus/resize/close translated from
+the window server, timers, `DefWindowProc`, painting, the rest of the window
+calls) and `gdi.rs` (device contexts on a window's surface or on a bitmap,
+colours, pens, brushes, fonts through `corrode-text`, text, lines, rectangles,
+ellipses and rounded rectangles, polygons, `BitBlt`/`StretchBlt`, DIB sections,
+`StretchDIBits`, clipping, `DrawText`). Every pixel is checked against the
+surface and the clip. The window server opens a window the first time the program
+shows it, so a hidden helper window costs nothing on the desktop.
+
+**What the program sees.** Its window is its client area: the frame, the title
+bar and where it sits are the desktop's, so the frame metrics are 0 and a
+window's screen coordinates are its own. Its title bar says the program's name,
+then the window's text as the subtitle. It cannot resize itself, only the
+person can (`WS_THICKFRAME` makes it resizable).
+
+**Checked.** `window-test` boots, runs `win /programs/c/window.exe` (a C program
+built by mingw-w64's gcc with `-mwindows`, `verdigris/c/window.c`), types at it,
+moves the pointer over it, clicks in it, and clicks its close button: four checks
+PASS, and `build/window.png` shows the window. Host tests, `pe-test`, `win-test`
+and `files-run-test` pass as before, on the default GPU.
+
+**Open.** Not run on `GPU=virtio`. No child windows or built-in controls
+(`BUTTON`, `EDIT`, `STATIC`), menus, dialogs, a real `MessageBox` (it is logged
+and answered with its first button), clipboard, `WM_MOUSELEAVE`, `SetWindowPos`
+resizing, dashed pens, rotated or italic text, or more than four top-level
+windows at once (the window server's 32-surface limit is shared, and a closed
+window's surface is not given back yet). A program waiting on more than one window
+looks at each every 10 ms. Direct3D and DirectDraw are not started.
+
+**Choice:** a program's windows cost the same capabilities as a native app's, and
+only a GUI-subsystem program gets them, so a console program still holds no
+window server. **Choice:** the desktop owns the frame, so nothing is faked on
+the program's side to look like Windows' own.
+
+## 105. The network: a virtio card, a TCP/IP stack in ring 3, and `grant net`
+
+Corrode could not reach anything: QEMU ran with `-net none` and the kernel
+had no network code. It can now, if asked (`NET=1`), and only the terminal,
+only after a click on Allow.
+
+**QEMU does allow it.** `-netdev user` is a NAT inside QEMU, with DHCP, DNS
+and a gateway of its own, and needs no privileges. The Makefile's `NET` knob
+adds `-netdev user,... -device virtio-net-pci` in place of `-net none`;
+`./corrode` already had a `NET=1` for the container's network and now also
+forwards it to the Makefile. Both ends must be on, and the default is as it was.
+
+**The path.** `netstack/` (new, `no_std`, host-testable, 66 tests) is bytes
+in and bytes out: wire formats (`wire`), DHCP, DNS, a TCP client state
+machine (`tcp`: retransmission with backoff, in-order delivery, a fixed
+four-segment window, FIN handling both ways, sequence wrap), HTTP/1.0 with
+chunked bodies (`http`), and `Stack`, which joins them behind `input(frame)`,
+`poll(time)` and `next_frame()`. Its tests play the whole network by hand,
+including lost frames. `virtio/src/net.rs` has the frame header. `user/virtio-net`
+brings the card up as the blk driver does (two queues, polled), runs the stack
+while someone is asking, and serves `abi::net`. `kernel/src/net.rs` finds the
+card, starts the driver with its device, BARs, queue memory, a heap pool, the
+log and an endpoint (checked: `network : the driver holds its card, its memory,
+and nothing else`) and gives the grants service the one send-only copy of the
+endpoint. `grants::NET` passes it on from that slot, narrowed to WRITE, with
+the same prompt as `ps`; with no card it answers `NO_NETWORK` and shows no
+prompt. The terminal's `ifconfig`, `ping`, `nslookup` and `fetch` call the
+driver over IPC (`user/terminal/src/net.rs`); text goes in 24 bytes a call and
+a page comes back 32 bytes a call.
+
+**What it is not.** No `https` (no TLS; `fetch` names that and does not try),
+no IPv6, no listening, no renewal of the DHCP lease, no out-of-order queue in
+TCP (an early segment is dropped and asked for again), no congestion control.
+The terminal blocks while a call is out (a name or a page can take seconds).
+A page is capped at 96 KiB. While nobody is asking, the driver is blocked and
+the card's receive queue fills and drops: a frame that matters is sent again
+by whoever wants it.
+
+**Checks.** `make test` runs the netstack tests. `make net-test` boots with a
+card and drives the terminal (answer the prompt, `ifconfig`, `ping`, a page
+fetched from `scripts/net-httpd.sh` through QEMU's `guestfwd`, https refused,
+a closed port, `revoke`), then boots with no card and checks the grant is
+refused with no prompt. Name lookups and `http://example.com/` are reported,
+not required, so a build machine with no internet does not fail it.
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
@@ -4001,51 +4150,6 @@ All 13 tasks are done, about 16 hours into the 30-hour cap. The loop
 stopped by its own rule. What is needed from you:
 
 - Review and merge: the branches are one stack, `sse` ... `verdigris`;
-## 105. The network: a virtio card, a TCP/IP stack in ring 3, and `grant net`
-
-Corrode could not reach anything: QEMU ran with `-net none` and the kernel
-had no network code. It can now, if asked (`NET=1`), and only the terminal,
-only after a click on Allow.
-
-**QEMU does allow it.** `-netdev user` is a NAT inside QEMU, with DHCP, DNS
-and a gateway of its own, and needs no privileges. The Makefile's `NET` knob
-adds `-netdev user,... -device virtio-net-pci` in place of `-net none`;
-`./corrode` already had a `NET=1` for the container's network and now also
-forwards it to the Makefile. Both ends must be on, and the default is as it was.
-
-**The path.** `netstack/` (new, `no_std`, host-testable, 66 tests) is bytes
-in and bytes out: wire formats (`wire`), DHCP, DNS, a TCP client state
-machine (`tcp`: retransmission with backoff, in-order delivery, a fixed
-four-segment window, FIN handling both ways, sequence wrap), HTTP/1.0 with
-chunked bodies (`http`), and `Stack`, which joins them behind `input(frame)`,
-`poll(time)` and `next_frame()`. Its tests play the whole network by hand,
-including lost frames. `virtio/src/net.rs` has the frame header. `user/virtio-net`
-brings the card up as the blk driver does (two queues, polled), runs the stack
-while someone is asking, and serves `abi::net`. `kernel/src/net.rs` finds the
-card, starts the driver with its device, BARs, queue memory, a heap pool, the
-log and an endpoint (checked: `network : the driver holds its card, its memory,
-and nothing else`) and gives the grants service the one send-only copy of the
-endpoint. `grants::NET` passes it on from that slot, narrowed to WRITE, with
-the same prompt as `ps`; with no card it answers `NO_NETWORK` and shows no
-prompt. The terminal's `ifconfig`, `ping`, `nslookup` and `fetch` call the
-driver over IPC (`user/terminal/src/net.rs`); text goes in 24 bytes a call and
-a page comes back 32 bytes a call.
-
-**What it is not.** No `https` (no TLS; `fetch` names that and does not try),
-no IPv6, no listening, no renewal of the DHCP lease, no out-of-order queue in
-TCP (an early segment is dropped and asked for again), no congestion control.
-The terminal blocks while a call is out (a name or a page can take seconds).
-A page is capped at 96 KiB. While nobody is asking, the driver is blocked and
-the card's receive queue fills and drops: a frame that matters is sent again
-by whoever wants it.
-
-**Checks.** `make test` runs the netstack tests. `make net-test` boots with a
-card and drives the terminal (answer the prompt, `ifconfig`, `ping`, a page
-fetched from `scripts/net-httpd.sh` through QEMU's `guestfwd`, https refused,
-a closed port, `revoke`), then boots with no card and checks the grant is
-refused with no prompt. Name lookups and `http://example.com/` are reported,
-not required, so a build machine with no internet does not fail it.
-
   nothing was committed to main or desktop-glass.
 - Decide on a key that survives a restart (76, four questions) and on the
   layer under the kernel (76, four questions); neither has code yet.

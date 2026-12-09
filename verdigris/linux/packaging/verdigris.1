@@ -1,0 +1,96 @@
+.TH VERDIGRIS 1 "2026" "verdigris 0.2" "User Commands"
+.SH NAME
+verdigris \- run Windows x86\-64 programs natively on Linux
+.SH SYNOPSIS
+.B verdigris
+[\fIOPTIONS\fR] \fIPROGRAM.exe\fR [\fIARGUMENTS\fR...]
+.SH DESCRIPTION
+Verdigris loads Windows x86\-64 executables and PE32+ DLLs directly into its
+process and translates their Windows API calls natively in pure Rust, with no
+Wine code, no server daemon, and no external crate dependencies. It began as
+the Windows compatibility layer for CorrodeOS.
+.PP
+Supported Windows subsystems include \fBkernel32\fR (files, console, heaps,
+threads, synchronization, TLS/FLS, VEH, memory mapping, side\-by\-side DLLs),
+\fBmsvcrt/ucrtbase\fR, GUI windowing (\fBuser32\fR, \fBgdi32\fR,
+\fBmsimg32\fR over X11 or \fB\-\-headless\fR), Direct3D 11 (\fBd3d11\fR,
+\fBdxgi\fR, \fBd3dcompiler_47\fR with HLSL/SM4/SM5 bytecode VM and software
+rasterizer), Direct3D 9 (\fBd3d9\fR), OpenGL (\fBopengl32\fR bridged to
+libGL/GLX), Vulkan (\fBvulkan\-1\fR with Win32\-to\-Xlib WSI translation),
+Registry & CSPRNG (\fBadvapi32\fR, \fBbcrypt\fR), WinSock2 (\fBws2_32\fR),
+audio (\fBwinmm\fR via PulseAudio or headless sink), controller input
+(\fBxinput1_4\fR), and shell/OLE/runtime helpers (\fBshell32\fR, \fBole32\fR,
+\fBshlwapi\fR, \fBntdll\fR, \fBversion\fR, \fBdwmapi\fR).
+.PP
+The program sees a pruned view of the files as C:\\. The root of it is the
+deepest directory that holds everything allowed: the directory it is run
+from (read\-write), the directory the program is in (read\-only), and what
+\fB\-\-allow\fR and \fB\-\-allow\-write\fR add. Anything else is not there to
+it. Names match without regard to case.
+.SH OPTIONS
+.TP
+\fB\-w\fR, \fB\-\-allow\-write\fR \fIPATH\fR
+Let the program see and change PATH (a directory or a file). Repeatable.
+.TP
+\fB\-a\fR, \fB\-\-allow\fR \fIPATH\fR
+Let the program see PATH, read\-only. Repeatable.
+.TP
+\fB\-r\fR, \fB\-\-read\-only\fR
+Nothing the program sees (files or registry) can be changed.
+.TP
+\fB\-\-check\fR
+Load PROGRAM and any side\-by\-side PE DLLs and report whether it would run,
+without running it.
+.TP
+\fB\-\-translations\fR
+List all registered built\-in and plugin translation modules with categories,
+status, export counts, and handled DLLs.
+.TP
+\fB\-\-functions\fR
+List the Windows functions Verdigris provides.
+.TP
+\fB\-\-functions\-for\fR \fIDLL\fR
+List provided Windows functions filtered by DLL name or translation ID.
+.TP
+\fB\-\-disable\fR \fIID\fR
+Disable a built\-in or plugin translation module by ID. Repeatable.
+.TP
+\fB\-\-plugin\fR \fIPATH\fR
+Load a native Rust \fB.so\fR translation plugin exporting
+\fBverdigris_plugin_init\fR. Plugins take priority over built\-in modules.
+.TP
+\fB\-\-dll\-dir\fR \fIDIR\fR
+Add DIR to the PE DLL search order alongside the executable directory and CWD.
+.TP
+\fB\-\-headless\fR
+Run GUI and 3D programs offscreen without opening X11 windows.
+.TP
+\fB\-\-screenshot\fR \fIPATH\fR
+Save the latest presented framebuffer to PATH (.png or .ppm).
+.TP
+\fB\-\-allow\-jit\fR
+Allow executable read/write/execute (RWX) allocations for JIT engines.
+.TP
+\fB\-\-trace\fR
+Log PE image loading and dynamic import resolution traces to stderr.
+.TP
+\fB\-h\fR, \fB\-\-help\fR, \fB\-V\fR, \fB\-\-version\fR
+Show usage or version.
+.SH ENVIRONMENT
+.TP
+\fBVERDIGRIS_PLUGINS\fR
+Colon\-separated list of native Rust \fB.so\fR translation plugins to load at
+startup.
+.TP
+\fBVERDIGRIS_REGISTRY\fR
+Path to the persistent registry file, or \fBnone\fR to disable disk writes.
+.SH EXIT STATUS
+The program's own exit code (low eight bits); 128+N if an unhandled signal N
+ended it; 1 if it could not be loaded; 2 for a usage error.
+.SH LIMITS
+64\-bit (PE32+) Windows programs only; 32\-bit PE, WoW64, kernel drivers, and
+kernel anti\-cheat are unsupported.
+.SH SEE ALSO
+verdigris/linux/README.md in the CorrodeOS tree, and verdigris/DESIGN.md.
+.SH LICENSE
+MPL\-2.0.

@@ -43,12 +43,16 @@ pub struct Window {
     pub popover: bool,
     pub cover: bool,
     pub menu: bool,
+    /// Whether it is told where the pointer moves over it (`window::POINTER`).
+    pub pointer: bool,
     /// What its title bar says: up to eight bytes, unused ones zero.
     title: [u8; 8],
     /// What it says after the title: the program's to set, any time.
     subtitle: [u8; 24],
     /// The task that asked for it. When it finishes, the window goes.
     owner: usize,
+    /// Its program closed it (`window::DESTROY`) and went on: it goes now.
+    closed: bool,
     events: VecDeque<(u64, [u64; 4])>,
     waiter: usize,
 }
@@ -60,6 +64,11 @@ static NEW: SpinLock<Vec<usize>> = SpinLock::new(Vec::new());
 
 /// The screen's size, so a docked window can be made as wide as it.
 static SCREEN: [AtomicU32; 2] = [AtomicU32::new(1024), AtomicU32::new(768)];
+
+/// The screen's size, as a program that asks is told it.
+pub fn screen() -> (u32, u32) {
+    (SCREEN[0].load(Ordering::Relaxed), SCREEN[1].load(Ordering::Relaxed))
+}
 
 pub fn set_screen(width: u32, height: u32) {
     SCREEN[0].store(width, Ordering::Relaxed);
@@ -120,6 +129,7 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
     let popover = flags & window::POPOVER != 0 && !docked && !cover;
     let menu = popover && flags & window::MENU != 0;
     let resizable = flags & window::RESIZABLE != 0 && !docked && !popover && !cover;
+    let pointer = flags & window::POINTER != 0 && !docked && !popover && !cover;
     let (width, height) = if docked {
         (SCREEN[0].load(Ordering::Relaxed), height.clamp(16, 64))
     } else if cover {
@@ -164,10 +174,12 @@ pub fn open(width: u32, height: u32, flags: u64, asked_title: u64, owner: usize)
             popover,
             cover,
             menu,
+            pointer,
             // Printable ASCII only: a title is drawn, never interpreted.
             title,
             subtitle: [0; 24],
             owner,
+            closed: false,
             events: VecDeque::new(),
             waiter: NOBODY,
         });
@@ -355,6 +367,34 @@ pub fn close_titled(title: u64) -> usize {
     asked
 }
 
+/// Whether a window asked to be told where the pointer moves over it.
+pub fn wants_motion(index: usize) -> bool {
+    without_interrupts(|| TABLE.lock().get(index).is_some_and(|window| window.pointer))
+}
+
+/// Tell a window the pointer is at `words`: [`window::MOTION`], and a
+/// motion still waiting in its queue is replaced rather than followed, so a
+/// program that is slow to look sees where the pointer is, not where it
+/// has been.
+pub fn push_motion(index: usize, words: [u64; 4]) {
+    let replaced = without_interrupts(|| {
+        let mut table = TABLE.lock();
+        let Some(window) = table.get_mut(index) else {
+            return true;
+        };
+        match window.events.back_mut() {
+            Some(last) if last.0 == window::MOTION => {
+                last.1 = words;
+                true
+            }
+            _ => false,
+        }
+    });
+    if !replaced {
+        push(index, window::MOTION, words);
+    }
+}
+
 /// Whether a window is a popover: no title bar, under the menu bar.
 pub fn popover(index: usize) -> bool {
     without_interrupts(|| TABLE.lock().get(index).is_some_and(|window| window.popover))
@@ -423,8 +463,25 @@ pub fn translucent(index: usize) -> bool {
 /// The surface is not given back: its frames are still mapped in the
 /// finished task, and nothing reclaims those yet.
 pub fn abandoned(index: usize) -> bool {
-    let owner = without_interrupts(|| TABLE.lock().get(index).map(|window| window.owner));
-    owner.is_some_and(|owner| task::state_of(owner) == Some(State::Finished))
+    let (owner, closed) = without_interrupts(|| {
+        TABLE.lock().get(index).map(|window| (Some(window.owner), window.closed)).unwrap_or((None, false))
+    });
+    closed || owner.is_some_and(|owner| task::state_of(owner) == Some(State::Finished))
+}
+
+/// A program closes its own window and goes on (`window::DESTROY`). Only
+/// the one that opened it may, and only once. Whether it did.
+pub fn close(owner: usize, index: usize) -> bool {
+    without_interrupts(|| {
+        let mut table = TABLE.lock();
+        match table.get_mut(index) {
+            Some(window) if window.owner == owner && !window.closed && !window.docked && !window.cover => {
+                window.closed = true;
+                true
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Give a window an event, and wake its program if it is waiting.

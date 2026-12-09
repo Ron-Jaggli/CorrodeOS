@@ -88,7 +88,7 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test net-test net-test-run
+.PHONY: window-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test net-test net-test-run
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
 all: iso
@@ -185,13 +185,15 @@ HELLO_C_EXE := build/hello-c.exe
 # hand, prints "NAME: N of M checks passed", and exits with its failures.
 C_TESTS := args printf heap files strings stdout bigstack
 C_TEST_EXES := $(C_TESTS:%=build/c/%.exe)
+# A program with a window, built for the GUI subsystem (-mwindows).
+WINDOW_EXE := build/c/window.exe
 ROOT_FILES := $(shell find root 2>/dev/null)
 # With reader.exe at /programs/reader, spin.exe (which never ends) at
 # /programs/spin, fault.exe (which faults) at /programs/fault and dir.exe
 # (compiled, not assembled) at /programs/dir, for the terminal's `win`:
 # after
 # every other top folder, so none of them moves in Files.
-$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) verdigris/c/lines.txt
+$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) $(WINDOW_EXE) verdigris/c/lines.txt
 	@mkdir -p build
 	@rm -rf build/root_staged && cp -r root build/root_staged
 	@mkdir -p build/root_staged/programs/reader && cp $(READER_EXE) build/root_staged/programs/reader/reader.exe
@@ -199,7 +201,7 @@ $(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(H
 	@mkdir -p build/root_staged/programs/fault && cp $(FAULT_EXE) build/root_staged/programs/fault/fault.exe
 	@mkdir -p build/root_staged/programs/dir && cp $(DIR_EXE) build/root_staged/programs/dir/dir.exe
 	@mkdir -p build/root_staged/programs/c && cp $(HELLO_C_EXE) build/root_staged/programs/c/hello.exe
-	@cp $(C_TEST_EXES) verdigris/c/lines.txt build/root_staged/programs/c/
+	@cp $(C_TEST_EXES) $(WINDOW_EXE) verdigris/c/lines.txt build/root_staged/programs/c/
 	tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/root_staged -cf $@ .
 
@@ -242,6 +244,12 @@ build/c/%.exe: verdigris/c/%.c verdigris/c/check.h
 	@mkdir -p build/c
 	x86_64-w64-mingw32-gcc -O2 -s -fno-builtin -Wall -Wextra -Wno-format -Wno-stringop-truncation \
 	    -D__USE_MINGW_ANSI_STDIO=0 -o $@ $<
+
+# The program with a window: the GUI subsystem, so the kernel hands it the
+# window server, and it imports user32.dll and gdi32.dll as well.
+$(WINDOW_EXE): verdigris/c/window.c verdigris/c/check.h
+	@mkdir -p build/c
+	x86_64-w64-mingw32-gcc -O2 -s -mwindows -Wall -Wextra -Wno-format -D__USE_MINGW_ANSI_STDIO=0 -o $@ $<
 
 $(SPIN_EXE): verdigris/scripts/reader-exe.sh verdigris/scripts/spin-exe.S
 	@mkdir -p build
@@ -1635,6 +1643,55 @@ WIN_CORPUS_KEYS := $(foreach p,args printf heap files strings stdout bigstack,w 
 # Frames a `win` run may keep once the next one has started: none. Its
 # tasks are given back, and so is the memory it and its view shared.
 WIN_RUN_FRAMES ?= 0
+# A Windows program with a window (verdigris/c/window.c, GUI subsystem):
+# `win` it from the terminal, type at it, click in it, move the pointer
+# over it, then click its close button. build/window.png is the desktop
+# with its window, as it was before the close.
+WINDOW_KEYS := w i n spc slash p r o g r a m s slash c slash w i n d o w dot e x e ret
+# To the screen's top left corner and then to a place: the window opens at
+# 160,126 with its client area from 160,154.
+WINDOW_HOME := for n in 1 2 3 4 5 6 7 8; do echo "mouse_move -250 -150"; sleep 0.1; done
+window-test: iso
+	@rm -f build/window.ppm build/window.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move 120 -80"; sleep 0.2; \
+	   echo "mouse_move -250 -150"; sleep 0.2; echo "mouse_move -250 -150"; sleep 0.2; \
+	   echo "mouse_move -80 0"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 2; \
+	   for key in $(WINDOW_KEYS); do echo "sendkey $$key"; sleep 0.12; done; sleep 5; \
+	   for key in a b spc; do echo "sendkey $$key"; sleep 0.2; done; sleep 0.5; \
+	   $(WINDOW_HOME); echo "mouse_move 300 300"; sleep 0.3; echo "mouse_move 4 4"; sleep 0.3; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.5; \
+	   echo "screendump build/window.ppm"; sleep 1; \
+	   $(WINDOW_HOME); echo "mouse_move 180 139"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 3; echo quit ) \
+	  | timeout --foreground 180 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@tr -d '\r' < build/serial.log > build/window-lines.log
+	@grep -a "^window.exe \|^terminal   : win\|may not title" build/window-lines.log | cut -c1-160
+	@grep -aqxF "terminal   : win: window.exe opened a window after 0 lines" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: setup 10 of 10 checks passed" build/window-lines.log \
+	    && echo "window-test: a GUI program opens a window, the terminal goes on PASS" \
+	    || echo "window-test: a GUI program opens a window, the terminal goes on FAIL"
+	@grep -aqxF "window.exe : window.exe: WM_SIZE 420 x 320" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: WM_PAINT 1" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: tick 3" build/window-lines.log \
+	    && echo "window-test: it is sized, painted and its timer ticks     PASS" \
+	    || echo "window-test: it is sized, painted and its timer ticks     FAIL"
+	@grep -aqxF "window.exe : window.exe: key down vk 0x41" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: char 'a'" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: char ' '" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: pointer at 140,146" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: click 1 at 144,150" build/window-lines.log \
+	    && echo "window-test: keys, characters, pointer and click arrive   PASS" \
+	    || echo "window-test: keys, characters, pointer and click arrive   FAIL"
+	@grep -aqxF "window.exe : window.exe: WM_CLOSE" build/window-lines.log \
+	    && grep -aqE "^window.exe : window.exe: WM_DESTROY after [0-9]+ paints, 1 clicks, [0-9]+ ticks$$" build/window-lines.log \
+	    && grep -aqxF "window.exe : window.exe: the loop ended with 0, WM_QUIT code 7" build/window-lines.log \
+	    && echo "window-test: the close button ends it through WM_CLOSE     PASS" \
+	    || echo "window-test: the close button ends it through WM_CLOSE     FAIL"
+	@test -s build/window.ppm && pnmtopng build/window.ppm > build/window.png 2>/dev/null && rm -f build/window.ppm; true
+
 win-test: iso
 	@rm -f build/win.ppm build/win.png
 	@( sleep $(SHOT_DELAY); \
@@ -1782,6 +1839,16 @@ prompt-test:
 	$(MAKE) FEATURES=prompt-test iso
 	QEMU_COMMON="$(QEMU_COMMON)" SHOT_DELAY=$(SHOT_DELAY) bash scripts/prompt-test.sh
 
+# The network, used from the terminal: a card on QEMU's user-mode NAT, a page
+# served to the guest by scripts/net-httpd.sh through guestfwd, and then a
+# machine with no card at all. The prompt is answered as prompt-test does.
+NET_TEST_FWD := ,guestfwd=tcp:10.0.2.100:80-cmd:scripts/net-httpd.sh
+net-test:
+	$(MAKE) FEATURES=prompt-test iso
+	$(MAKE) --no-print-directory NET=1 NET_EXTRA="$(NET_TEST_FWD)" net-test-run
+net-test-run:
+	QEMU_COMMON="$(QEMU_COMMON)" QEMU_COMMON_NONET="$(subst $(net_flags),-net none,$(QEMU_COMMON))" SHOT_DELAY=$(SHOT_DELAY) bash scripts/net-test.sh
+
 # Boot with the deliberate page fault enabled and capture what the handler says.
 fault-test:
 	$(MAKE) FEATURES=fault-test boot-test
@@ -1809,13 +1876,3 @@ SCENARIO ?= open
 FRAMES ?= 24
 motion-capture: iso
 	@bash scripts/motion-capture.sh $(SCENARIO) build/motion-$(SCENARIO) $(FRAMES) -- $(QEMU_COMMON)
-# The network, used from the terminal: a card on QEMU's user-mode NAT, a page
-# served to the guest by scripts/net-httpd.sh through guestfwd, and then a
-# machine with no card at all. The prompt is answered as prompt-test does.
-NET_TEST_FWD := ,guestfwd=tcp:10.0.2.100:80-cmd:scripts/net-httpd.sh
-net-test:
-	$(MAKE) FEATURES=prompt-test iso
-	$(MAKE) --no-print-directory NET=1 NET_EXTRA="$(NET_TEST_FWD)" net-test-run
-net-test-run:
-	QEMU_COMMON="$(QEMU_COMMON)" QEMU_COMMON_NONET="$(subst $(net_flags),-net none,$(QEMU_COMMON))" SHOT_DELAY=$(SHOT_DELAY) bash scripts/net-test.sh
-

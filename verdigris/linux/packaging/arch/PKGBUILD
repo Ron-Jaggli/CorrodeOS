@@ -1,0 +1,30 @@
+# Maintainer: (the CorrodeOS tree)
+# Build and install from this checkout:   cd verdigris/linux/packaging/arch && makepkg -si
+pkgname=verdigris
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Run Windows x86-64 console programs natively on Linux (CorrodeOS Verdigris)'
+arch=('x86_64')
+url='https://github.com/rjaggli/CorrodeOS'
+license=('MPL-2.0')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo')
+options=('!lto')
+
+# The sources are the tree this PKGBUILD sits in.
+_tree=$(cd "$startdir/../.." && pwd)
+
+build() {
+    cd "$_tree"
+    cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+check() {
+    cd "$_tree"
+    cargo test --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+    cd "$_tree"
+    make install PREFIX=/usr DESTDIR="$pkgdir" BIN="$srcdir/target/x86_64-unknown-linux-gnu/release/verdigris" CARGO=true
+}

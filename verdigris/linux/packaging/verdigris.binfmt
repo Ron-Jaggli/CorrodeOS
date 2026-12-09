@@ -1,0 +1,8 @@
+# Let the kernel hand Windows programs to Verdigris, so `./prog.exe` just runs.
+# Opt-in: install.sh --binfmt copies this to /etc/binfmt.d/verdigris.conf (as
+# root), and systemd-binfmt (or `systemctl restart systemd-binfmt`) loads it.
+# Only one program can own the MZ signature: if Wine registered it
+# (/proc/sys/fs/binfmt_misc/wine, DOSWin), remove that first. Verdigris runs
+# console programs only; a GUI .exe is refused with a message, not run.
+# The install prefix's bin directory is filled in below, at install time.
+:Verdigris:M::MZ::@BINDIR@/verdigris:

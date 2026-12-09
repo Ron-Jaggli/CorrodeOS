@@ -66,6 +66,7 @@ const SECTION_ALIGNMENT: usize = 32;
 const FILE_ALIGNMENT: usize = 36;
 const SIZE_OF_IMAGE: usize = 56;
 const SIZE_OF_HEADERS: usize = 60;
+const SUBSYSTEM: usize = 68;
 const SIZE_OF_STACK_RESERVE: usize = 72;
 const DIRECTORY_COUNT: usize = 108;
 const DIRECTORIES: usize = 112;
@@ -200,6 +201,9 @@ pub struct Pe<'a> {
     base_field: u64,
     /// The stack it asks for (`SizeOfStackReserve`), in bytes.
     stack_reserve: u64,
+    /// The header's `Subsystem`: 2 for a program with windows, 3 for a
+    /// console program.
+    subsystem: u16,
 }
 
 /// Each address the base relocation table `table` names, for an image at
@@ -438,6 +442,7 @@ impl<'a> Pe<'a> {
         let image_len = u32_at(header, SIZE_OF_IMAGE)? as u64;
         let headers_len = u32_at(header, SIZE_OF_HEADERS)? as u64;
         let stack_reserve = u64_at(header, SIZE_OF_STACK_RESERVE)?;
+        let subsystem = u16_at(header, SUBSYSTEM)?;
         let directories = u32_at(header, DIRECTORY_COUNT)? as usize;
 
         if section_alignment != PAGE
@@ -602,6 +607,7 @@ impl<'a> Pe<'a> {
             relocations,
             base_field: base + (optional + IMAGE_BASE) as u64,
             stack_reserve,
+            subsystem,
         })
     }
 
@@ -699,6 +705,14 @@ impl<'a> Pe<'a> {
     /// The loader decides how much of it to give.
     pub fn stack_reserve(&self) -> u64 {
         self.stack_reserve
+    }
+
+    /// Whether the program says it has windows (the GUI subsystem), not a
+    /// console. It is the program's word: a console program may open
+    /// windows no more than a GUI one may, for what it can open is what
+    /// the kernel hands it.
+    pub fn is_gui(&self) -> bool {
+        self.subsystem == 2
     }
 
     /// Where execution starts.

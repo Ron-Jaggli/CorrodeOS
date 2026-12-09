@@ -397,6 +397,7 @@ root/            the files the terminal can read, packed into a tar at build tim
 vault/           the vault: that tar sealed on the disk under the passcode, as data and tests
 heap/            the allocator: the kernel's heap and every program's
 verdigris/       Windows programs on CorrodeOS: its own README.md and DESIGN.md
+  linux/           the same layer as a Linux program, installable: `./install.sh`
   pe/              reading a PE file, tested on the build host against liars
   view/            the pruned view of the files a Windows program sees
   fileview/        the ring 3 service that serves one program's view
