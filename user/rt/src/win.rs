@@ -22,6 +22,9 @@ pub enum Ended {
     StillRunning,
     /// It ran 10 seconds and was stopped.
     Stopped,
+    /// It opened a window and is running there; nothing more of it comes
+    /// back here.
+    Windowed,
     /// The output endpoint failed before the end was said.
     Lost,
 }
@@ -101,6 +104,7 @@ pub fn run(
                 break match words[0] {
                     log::END_RUNNING => Ended::StillRunning,
                     log::END_STOPPED => Ended::Stopped,
+                    log::END_WINDOWED => Ended::Windowed,
                     log::END_FAULTED => Ended::Faulted(words[1] as u8),
                     _ => Ended::Exited(words[1] as u32),
                 };

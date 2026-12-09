@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "corrode": {
+      "command": "python3",
+      "args": ["-I", "scripts/corrode-mcp.py"]
+    }
+  }
+}

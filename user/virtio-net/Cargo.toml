@@ -1,0 +1,16 @@
+[package]
+name = "corrode-virtio-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "virtio-net"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+corrode-rt = { path = "../rt" }
+corrode-netstack = { path = "../../netstack" }
+corrode-virtio = { path = "../../virtio" }

@@ -7,3 +7,4 @@
 ref-ogkm/
 /scripts/__pycache__/
 /.delta/worktrees/
+/verdigris/linux/target

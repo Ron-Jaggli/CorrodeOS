@@ -1,0 +1,4 @@
+# The CorrodeOS workspace above builds for x86_64-unknown-none; this is a
+# Linux program, built for the machine it runs on.
+[build]
+target = "x86_64-unknown-linux-gnu"

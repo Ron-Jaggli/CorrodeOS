@@ -35,13 +35,31 @@ does, is stopped if it runs past 10 s, and is told how it ended.
   `fread`, ...), the `printf` family (its own formatter), `malloc`/`free`,
   string.h, `strtol`, `qsort`, `rand`, ctype, `time`, the C locale. 83
   functions and 4 variables.
+- **user32 and gdi32**, in Rust, in the same image: a program built for the
+  GUI subsystem gets a window on the desktop. Windows and messages (the
+  class, `CreateWindowEx`, `GetMessage`/`PeekMessage`, `WM_PAINT`, `WM_TIMER`,
+  keys, mouse, wheel, resize, close), device contexts on the window's pixels
+  or on bitmaps, brushes, pens, fonts (Corrode's one face), text, lines,
+  rectangles, ellipses, polygons, `BitBlt`, `StretchDIBits`. About 150
+  functions. See `verdigris/c/window.c`.
 - **Not yet**: threads (designed in [THREADS.md](THREADS.md), not built),
   exceptions (a fault ends the program), other DLLs and `LoadLibrary`,
-  writing files, `stdin`, an environment, wildcard arguments, windows.
+  writing files, `stdin`, an environment, wildcard arguments; child windows
+  and the built-in controls (`BUTTON`, `EDIT`), menus, dialogs, a real
+  `MessageBox` (it is logged), the clipboard, `WM_MOUSELEAVE`, Direct3D.
 
 From the CorrodeOS terminal: `win /programs/c/hello.exe one "two three"`,
 or `win /programs/dir/dir.exe`. In Files, select a `.exe` and press
-Return.
+Return. A program with windows (`win /programs/c/window.exe`) opens them on
+the desktop, and the terminal goes on.
+
+## On Linux
+
+The same layer also runs on Linux, as a program of its own: `verdigris/linux`,
+with an installer. It loads Windows console programs into its own process and
+backs kernel32 and msvcrt with Linux's files, terminal and clocks. It is not
+a sandbox there (the program is native code), only a faithful port of the
+file view's rules and of the calls. See [linux/README.md](linux/README.md).
 
 When it will not run, `win` says why. A program that imports a function
 Verdigris does not have is refused at load, by name, and every such

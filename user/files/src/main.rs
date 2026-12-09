@@ -274,6 +274,7 @@ impl Browser {
                 format!("Faulted: {what} ({code:#x})")
             }
             Ok(Ended::Stopped) => String::from("Ran 10 seconds and was stopped"),
+            Ok(Ended::Windowed) => String::from("Opened a window"),
             Ok(Ended::StillRunning) => String::from("Still running; no more is shown"),
             Ok(Ended::Lost) => String::from("Its output was lost"),
             Err(error) => format!("Not run: {}", error.why()),

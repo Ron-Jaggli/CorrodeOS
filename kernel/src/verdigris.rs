@@ -47,6 +47,10 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
         return refuse(FILE_NOT_FOUND);
     };
     let folder = corrode_shell::fs::parent_of(path).unwrap_or("/");
+    // A program that says it has windows is handed the window server, and
+    // its output goes to the log: nobody waits on it.
+    let gui = corrode_pe::Pe::parse(exe.data, corrode_abi::layout::IMAGE_BASE..corrode_abi::verdigris::KERNEL32_BASE)
+        .is_ok_and(|pe| pe.is_gui());
     // A task's name lives as long as the task: the file's name, cut short.
     let name: alloc::string::String = corrode_shell::fs::name_of(path).chars().take(15).collect();
     let name: &'static str = alloc::boxed::Box::leak(name.into_boxed_str());
@@ -66,8 +70,9 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
     let slots = Slots {
         view: SERVICE_VIEW_SLOT,
         page: SERVICE_PAGE_SLOT,
-        output: SERVICE_SPARE_SLOT,
+        output: if gui { SERVICE_LOG_SLOT } else { SERVICE_SPARE_SLOT },
         log: SERVICE_LOG_SLOT,
+        windows: gui.then_some(SERVICE_WINDOWS_SLOT),
     };
     let started = output
         .map_err(|_| "no endpoint for its output")
@@ -86,7 +91,7 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
     });
     if let (true, Some(id)) = (watching, watcher) {
         let image = task::user::windows_image(exe.data);
-        arch::x86_64::without_interrupts(|| WATCHES.lock().push(Watch { watcher: id, program, server, name, image }));
+        arch::x86_64::without_interrupts(|| WATCHES.lock().push(Watch { watcher: id, program, server, name, image, gui }));
     }
     // What the run has cost so far: with the earlier runs' tasks given back
     // as this one was set up, this stays level from run to run. Taken before
@@ -214,7 +219,9 @@ fn send_note(text: &str) {
             *word = u64::from_le_bytes(eight.try_into().unwrap_or([0; 8]));
         }
         let _ = ipc::send(WATCH_OUTPUT, ipc::Message { label, words }, None);
-    }
+    /// It has windows: it is not waited on, nor stopped at a deadline.
+    gui: bool,
+}
 }
 
 static WATCHES: SpinLock<alloc::vec::Vec<Watch>> = SpinLock::new(alloc::vec::Vec::new());
@@ -241,6 +248,22 @@ extern "C" fn watch_program() {
         return;
     };
     let finished = |id| task::state_of(id) == Some(task::State::Finished);
+    if watch.gui {
+        // Whoever ran it is told it is on its own now, and goes on; it
+        // lives as long as its windows do.
+        let _ = ipc::send(WATCH_OUTPUT, ipc::Message { label: log::END, words: [log::END_WINDOWED, 0, 0, 0] }, None);
+        while !finished(watch.program) {
+            task::sleep_until(time::now_ns() + 100_000_000);
+        }
+        let grace = time::now_ns() + 1_000_000_000;
+        while !finished(watch.server) && time::now_ns() < grace {
+            task::sleep_until(time::now_ns() + 10_000_000);
+        }
+        if !finished(watch.server) {
+            let _ = ipc::send(WATCH_VIEW, ipc::Message { label: view::DONE, words: [0; 4] }, None);
+        }
+        return;
+    }
     let deadline = time::now_ns() + RUN_WAIT_NS;
     while !finished(watch.program) && time::now_ns() < deadline {
         task::sleep_until(time::now_ns() + 20_000_000);
@@ -504,7 +527,7 @@ fn view_checks() {
         println!("verdigris  : no files on the boot medium (a vault keeps them); reader.exe is not run");
         return;
     };
-    let slots = Slots { view: VIEW_ENDPOINT, page: VIEW_PAGE, output: LOG_ENDPOINT, log: LOG_ENDPOINT };
+    let slots = Slots { view: VIEW_ENDPOINT, page: VIEW_PAGE, output: LOG_ENDPOINT, log: LOG_ENDPOINT, windows: None };
     let started = start_windows("reader.exe", program.bytes, "reader.exe", READER_FOLDER, &[READER_ALLOWED], tree, &slots);
     let (reader, server) = match started {
         Ok(started) => started,
@@ -553,6 +576,8 @@ struct Slots {
     output: cap::CapPtr,
     /// The log, for the view's own lines, held with GRANT.
     log: cap::CapPtr,
+    /// The window server, send-only, for a program of the GUI subsystem.
+    windows: Option<cap::CapPtr>,
 }
 
 /// Make a Windows program and its view (`fileview`), not started: the
@@ -609,7 +634,10 @@ fn start_windows(
             offset += bytes.len();
         }
     }
-    let program = task::spawn_windows(name, exe, kernel32.bytes).map_err(|_| "not a program Verdigris runs")?;
+    let program = task::spawn_windows(name, exe, kernel32.bytes).map_err(|error| {
+        println!("desktop    : {name} was refused: {error:?}");
+        "not a program Verdigris runs"
+    })?;
     let server = task::spawn_program("fileview", service.bytes).map_err(|_| "the view would not load")?;
 
     let made = cap::issue(slots.view, cap::Object::Endpoint(ipc::Endpoint::new()), cap::Rights::ALL).is_ok()
@@ -639,7 +667,10 @@ fn start_windows(
             cap::Object::Pool(core::sync::atomic::AtomicU64::new(verdigris::POOL_PAGES)),
             cap::Rights::READ_WRITE,
         )
-        .is_ok();
+        .is_ok()
+        && slots.windows.is_none_or(|windows| {
+            cap::grant(program, windows, verdigris::WINDOWS, cap::Rights::WRITE).is_ok()
+        });
     if !(served && given) {
         return Err("its capabilities could not be handed out");
     }

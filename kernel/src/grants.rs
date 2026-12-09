@@ -3,8 +3,8 @@
 //!
 //! The terminal holds a send-only endpoint to this task
 //! ([`corrode_abi::app::GRANTS`]) and nothing else that reaches it. It
-//! asks for one of four things by number (`ps`, `kill ID`, `lspci`,
-//! `dmesg`). The service looks up what that is, in its own table; checks
+//! asks for one of five things by number (`ps`, `kill ID`, `lspci`,
+//! `dmesg`, `net`). The service looks up what that is, in its own table; checks
 //! what it can without bothering the person (a task that may not be
 //! stopped is refused with no prompt); puts a question to the person with
 //! [`crate::prompt`], worded here from what the kernel knows of the caller;
@@ -32,39 +32,49 @@ const ENDPOINT: cap::CapPtr = 0;
 const REPLY: cap::CapPtr = 1;
 
 /// The slots a grant fills in the caller, in the order `app` names them.
-const SLOTS: [usize; 4] = [
+const SLOTS: [usize; 5] = [
     app::GRANTED_TASKS,
     app::GRANTED_PCI,
     app::GRANTED_LOG,
     app::GRANTED_STOP,
+    app::GRANTED_NET,
 ];
 
 /// What a number asked for is: the slot it goes in, what goes there, with
 /// what rights, and what the person is shown.
 struct Asked {
     slot: usize,
-    object: Object,
+    source: Source,
     rights: Rights,
     what: String,
+}
+
+/// Where what is given comes from.
+enum Source {
+    /// An object made for the caller, here and now.
+    New(Object),
+    /// Authority that already exists and is only passed on, narrowed -- the
+    /// network's endpoint -- from this slot of the service's own space.
+    Held(cap::CapPtr),
 }
 
 fn lookup(what: u64, target: u64) -> Result<Asked, u64> {
     Ok(match what {
         grants::PS => Asked {
             slot: app::GRANTED_TASKS,
-            object: Object::Report(report::TASKS),
+            source: Source::New(Object::Report(report::TASKS)),
             rights: Rights::READ,
             what: String::from("list the running tasks"),
         },
         grants::LSPCI => Asked {
             slot: app::GRANTED_PCI,
-            object: Object::Report(report::PCI),
+            source: Source::New(Object::Report(report::PCI)),
             rights: Rights::READ,
             what: String::from("list the PCI devices"),
         },
         grants::DMESG => Asked {
             slot: app::GRANTED_LOG,
-            object: Object::Report(report::LOG),
+            source: Source::New(Object::Report(report::LOG)),
             rights: Rights::READ,
             what: String::from("read the kernel's log"),
         },
@@ -77,9 +87,22 @@ fn lookup(what: u64, target: u64) -> Result<Asked, u64> {
             }
             Asked {
                 slot: app::GRANTED_STOP,
-                object: Object::Task(id),
+                source: Source::New(Object::Task(id)),
                 rights: Rights::READ_WRITE,
                 what: format!("stop task {id} ({})", task::name_of(id).unwrap_or("?")),
+            }
+        }
+        grants::NET => {
+            // Said before the person is asked: there is nothing to allow
+            // if there is no network to reach.
+            if !crate::net::running() {
+                return Err(grants::NO_NETWORK);
+            }
+            Asked {
+                slot: app::GRANTED_NET,
+                source: Source::Held(crate::net::GRANTS_SLOT),
+                rights: Rights::WRITE,
+                what: String::from("use the network: look up names, ping, and fetch web pages"),
             }
         }
         _ => return Err(grants::UNKNOWN),
@@ -118,13 +141,18 @@ fn handle(from: usize, message: ipc::Message) -> u64 {
         Err(NotAsked::Unavailable) => grants::UNAVAILABLE,
         Ok(Decision::Allow) => {
             // The task it was for may have ended while the person thought.
-            let still = match asked.object {
-                Object::Task(id) => task::stoppable(id),
+            let still = match asked.source {
+                Source::New(Object::Task(id)) => task::stoppable(id),
                 _ => true,
             };
             if !still {
                 grants::NOT_ALLOWED
-            } else if cap::issue_to(from, asked.slot, asked.object, asked.rights).is_ok() {
+            } else if match asked.source {
+                // Passed on from what this service holds, narrowed to what
+                // was asked: to send, and not to pass on.
+                Source::Held(held) => cap::grant(from, held, asked.slot, asked.rights).is_ok(),
+                Source::New(object) => cap::issue_to(from, asked.slot, object, asked.rights).is_ok(),
+            } {
                 crate::println!(
                     "grants     : allowed: {program} (task {from}) may {}, without the right to pass it on",
                     asked.what

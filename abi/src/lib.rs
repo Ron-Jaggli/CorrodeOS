@@ -241,6 +241,9 @@ pub mod grants {
     pub const KILL: u64 = 2;
     pub const LSPCI: u64 = 3;
     pub const DMESG: u64 = 4;
+    /// The network: a send-only endpoint to the network service
+    /// ([`super::net`]), if there is one.
+    pub const NET: u64 = 5;
     /// Statuses, in word 0 of the answer.
     ///
     /// The person clicked Allow, and the capability is in its slot.
@@ -260,6 +263,8 @@ pub mod grants {
     pub const HELD: u64 = 6;
     /// Not a thing to ask for.
     pub const UNKNOWN: u64 = 7;
+    /// There is no network card to reach: nothing was asked, nothing given.
+    pub const NO_NETWORK: u64 = 8;
 }
 
 /// What every desktop program is handed, in the same slots, and what it may
@@ -311,6 +316,9 @@ pub mod app {
     pub const GRANTED_LOG: usize = 14;
     /// The one task `kill` may stop: a Task capability with WRITE.
     pub const GRANTED_STOP: usize = 15;
+    /// A send-only endpoint to the network service (`ifconfig`, `ping`,
+    /// `nslookup`, `fetch`).
+    pub const GRANTED_NET: usize = 16;
 
     /// Pages in each program's pool.
     pub const POOL_PAGES: u64 = 256;
@@ -323,7 +331,9 @@ pub mod window {
     /// up to eight ASCII bytes of word 3, little-endian. Word 2 is 1 for a
     /// panel docked along the top of the screen -- as wide as the screen,
     /// whatever was asked, with no title bar and never covered. The answer
-    /// carries the window's capability and says its size in words 0 and 1.
+    /// carries the window's capability and says its size in words 0 and 1,
+    /// its number in word 2 (what [`DESTROY`] takes), and the screen's size
+    /// in word 3: its width in the high half, its height in the low.
     pub const OPEN: u64 = 60;
     pub const OPENED: u64 = 61;
     /// Flags, in word 2 of `OPEN`.
@@ -345,6 +355,11 @@ pub mod window {
     /// With POPOVER: a context menu, placed at the pointer where the
     /// desktop was right-clicked instead of under the menu bar.
     pub const MENU: u64 = 32;
+    /// An `OPEN` flag: tell the window where the pointer is as it moves
+    /// over it ([`MOTION`]). Only windows that ask are told: a screen where
+    /// nothing moves wakes nobody, and one where the pointer moves wakes
+    /// only the window under it.
+    pub const POINTER: u64 = 64;
 
     /// A key, while this window has the keyboard. Words as `ps2::LABEL_KEY`.
     pub const KEY: u64 = 62;
@@ -519,6 +534,15 @@ pub mod window {
     pub const WIN_MISSING: u64 = 110;
     /// Most `/tmp` may be, in bytes (`corrode_shell::tmp::MOST` too).
     pub const TMP_MOST: usize = 64 * 1024;
+    /// The pointer moved over a window opened with [`POINTER`]: words 0 and
+    /// 1 are where, from the window's top left corner; word 2 the buttons
+    /// held. A burst of movement leaves only the last in the queue.
+    pub const MOTION: u64 = 89;
+    /// A call: close the caller's own window number word 0, which
+    /// [`OPENED`] gave in its word 2, while the program goes on. As if the
+    /// program had finished, for that window alone. The answer's word 0 is
+    /// 1 if it was the caller's and open; 0 if not.
+    pub const DESTROY: u64 = 90;
     /// The calls only the shell endpoint takes.
     pub const SHELL_ONLY: [u64; 8] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT, WINDOWS, RAISE_WINDOW];
 
@@ -594,6 +618,10 @@ pub mod log {
     /// `NOTE`. Shown, and not counted among its lines.
     pub const NOTE_TEXT: u64 = 4;
     pub const NOTE: u64 = 5;
+    /// It opened a window and went on running there: its output is not
+    /// shown any more, and it is not stopped at a deadline. It ends when it
+    /// does, or when its window's close button is answered.
+    pub const END_WINDOWED: u64 = 6;
     /// Bytes in one message.
     pub const CAPACITY: usize = 32;
 }
@@ -654,6 +682,14 @@ pub mod verdigris {
     /// `HEAP + HEAP_PIECES - 1`.
     pub const HEAP: usize = 4;
     pub const HEAP_PIECES: usize = 8;
+    /// For a program of the GUI subsystem only: a send-only endpoint to the
+    /// window server, as every desktop program holds
+    /// ([`app::WINDOWS`](super::app::WINDOWS)). A console program has none.
+    pub const WINDOWS: usize = 12;
+    /// Where its windows' capabilities go, one slot each, from here up: the
+    /// most top-level windows a program may have open at once.
+    pub const WINDOW: usize = 13;
+    pub const WINDOW_SLOTS: usize = 4;
 
     /// The thread environment block, two pages, read through `gs` as on
     /// Windows (`gs:[0x30]` is its own address). The kernel writes its
@@ -891,6 +927,89 @@ pub mod store {
     /// Write the queue memory's sector page, which the kernel filled, to
     /// the sector numbered in word 0. The answer's label is the status.
     pub const WRITE: u64 = 93;
+}
+
+/// The network: a driver for a virtio network card with a small TCP/IP
+/// stack in it (`corrode-netstack`), in ring 3. It holds its card, its
+/// queue memory, a heap, an endpoint to be called on and a log, and nothing
+/// else. The terminal reaches it only through a grant: nothing starts a
+/// conversation with the network without the person having said yes.
+///
+/// Calls are short because messages are: four words. Text goes in by
+/// `PUT`, twenty-four bytes at a time, and a page comes out by `READ`,
+/// thirty-two bytes a call. Every answer's label is [`crate::STATUS_OK`] if
+/// the service understood, and word 0 says how it went, as one of the
+/// statuses below.
+pub mod net {
+    /// Where the driver's capabilities are.
+    ///
+    /// The endpoint the terminal calls, receive-only.
+    pub const SERVE: usize = 0;
+    pub const LOG: usize = 1;
+    pub const DEVICE: usize = 2;
+    /// Memory for the queues and the frames: [`QUEUE_PAGES`] pages.
+    pub const QUEUE: usize = 3;
+    /// The device's memory BARs: BAR `n` is at `BARS + n`, if it has one.
+    pub const BARS: usize = 4;
+    /// Where the capability to answer a call lands.
+    pub const REPLY: usize = 10;
+    /// Memory to make a heap from, and where its first pages are put.
+    pub const POOL: usize = 11;
+    pub const HEAP: usize = 12;
+
+    pub const QUEUE_PAGES: usize = 24;
+    pub const HEAP_PAGES: usize = 160;
+    pub const POOL_PAGES: u64 = 192;
+
+    /// The modern (virtio 1) network device's id, and the transitional one.
+    pub const VIRTIO_NET: u16 = 0x1041;
+    pub const VIRTIO_NET_TRANSITIONAL: u16 = 0x1000;
+
+    /// What the card and the network say this host is. The answer's words:
+    /// 0 is the address in its low half and the mask in its high; 1 is the
+    /// gateway and the name server the same way; 2 is the hardware address
+    /// in its low six bytes; 3 is the lease in seconds in its low half and
+    /// in its high half 1 if there is an address at all. Addresses are four
+    /// bytes in order, read as a little-endian number.
+    pub const INFO: u64 = 120;
+    /// Send one echo request to the address in word 0 and wait. The answer
+    /// is the status and, in word 1, the round trip in milliseconds.
+    pub const PING: u64 = 121;
+    /// Turn the name in the text buffer into an address. The answer is the
+    /// status and, in word 1, the address.
+    pub const RESOLVE: u64 = 122;
+    /// Put text in the buffer ([`TEXT_MAX`] bytes): word 0 is the offset in
+    /// its low half and the whole length in its high half, words 1 to 3 are
+    /// the next 24 bytes.
+    pub const PUT: u64 = 123;
+    /// Fetch the URL in the text buffer. The answer is the status and, in
+    /// word 1 the HTTP status, in word 2 the bytes of head, in word 3 the
+    /// bytes in all. The response is kept for `READ`.
+    pub const FETCH: u64 = 124;
+    /// Read 32 bytes of the kept response from the offset in word 0, as the
+    /// answer's four words.
+    pub const READ: u64 = 125;
+
+    pub const TEXT_MAX: usize = 512;
+    /// The most of a response that is kept, head and body.
+    pub const RESPONSE_MAX: usize = 96 * 1024;
+
+    /// Statuses, in word 0 of an answer.
+    pub const OK: u64 = 0;
+    /// No address: there is no network behind the card, or it did not say.
+    pub const NO_ADDRESS: u64 = 1;
+    pub const TIMEOUT: u64 = 2;
+    pub const NOT_FOUND: u64 = 3;
+    /// The other end refused the connection.
+    pub const REFUSED: u64 = 4;
+    /// Something went wrong that the others do not say.
+    pub const FAILED: u64 = 5;
+    /// Not a URL, or not a name.
+    pub const BAD_URL: u64 = 6;
+    /// `https`, which needs a TLS this does not have.
+    pub const HTTPS: u64 = 7;
+    /// What came back was not HTTP.
+    pub const BAD_RESPONSE: u64 = 8;
 }
 
 pub mod gpu {

@@ -1,0 +1,3 @@
+# The CorrodeOS tree pins its kernel toolchain; this is an ordinary program.
+[toolchain]
+channel = "stable"

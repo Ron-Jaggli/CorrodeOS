@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Verdigris (Windows console program)
+GenericName=Windows program runner
+Comment=Run a Windows x86-64 console program, natively
+Exec=verdigris-open %f
+Terminal=true
+NoDisplay=true
+Icon=utilities-terminal
+Categories=Utility;
+MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-dosexec;
