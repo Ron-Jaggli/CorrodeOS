@@ -926,6 +926,10 @@ fn win(path: &str, args: &[String], out: &mut Output) -> i32 {
             out.error(&format!("win: {name} is still running; no more of it is shown"));
             1
         }
+        Ended::Windowed => {
+            println!("win: {name} opened a window after {lines} lines");
+            0
+        }
         Ended::Stopped => {
             println!("win: {name} ran 10 seconds and was stopped");
             out.error(&format!("win: {name} ran 10 seconds and was stopped"));

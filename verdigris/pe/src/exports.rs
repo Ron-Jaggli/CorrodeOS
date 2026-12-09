@@ -17,7 +17,7 @@ pub const ENTRY: usize = 64;
 pub const DLL_LEN: usize = 16;
 pub const NAME_LEN: usize = 40;
 /// Most entries a table may have.
-pub const MAX_ENTRIES: usize = 256;
+pub const MAX_ENTRIES: usize = 512;
 
 /// A table that has passed its checks.
 #[derive(Clone, Copy, Debug)]

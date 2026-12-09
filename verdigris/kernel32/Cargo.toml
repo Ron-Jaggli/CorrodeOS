@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 corrode-rt = { path = "../../user/rt" }
 corrode-pe = { path = "../pe" }
+corrode-text = { path = "../../text" }
