@@ -187,7 +187,6 @@ struct Watch {
     /// It has windows: it is not waited on, nor stopped at a deadline.
     gui: bool,
 }
-}
 
 static WATCHES: SpinLock<alloc::vec::Vec<Watch>> = SpinLock::new(alloc::vec::Vec::new());
 /// A watcher's capabilities: the program's output and its view, send-only.
