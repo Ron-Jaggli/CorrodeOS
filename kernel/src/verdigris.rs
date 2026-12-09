@@ -188,6 +188,51 @@ struct Watch {
     gui: bool,
 }
 
+fn fault_lines(watch: &Watch, vector: u8, (rip, cr2, code): (u64, u64, u64)) -> [alloc::string::String; 2] {
+    use alloc::format;
+    let in_kernel32 = modules::find("kernel32").and_then(|kernel32| task::user::kernel32_function_at(kernel32.bytes, rip));
+    let place = match (watch.image.filter(|(base, end)| (*base..*end).contains(&rip)), &in_kernel32) {
+        (Some((base, _)), _) => format!("{}+{:#x}", watch.name, rip - base),
+        (None, Some((dll, name, offset))) => format!("{dll}!{name}+{offset:#x}"),
+        (None, None) if (corrode_abi::verdigris::KERNEL32_BASE..corrode_abi::verdigris::TEB).contains(&rip) => {
+            format!("kernel32.dll+{:#x}", rip - corrode_abi::verdigris::KERNEL32_BASE)
+        }
+        (None, None) => format!("{rip:#x}, outside any module"),
+    };
+    let access = match vector {
+        14 if code & 16 != 0 => format!(", running code at {cr2:#x}"),
+        14 if code & 2 != 0 => format!(", writing {cr2:#x}"),
+        14 => format!(", reading {cr2:#x}"),
+        _ => alloc::string::String::new(),
+    };
+    let last = match in_kernel32 {
+        Some((dll, name, _)) => format!("the last import it called: {dll}!{name}"),
+        None => alloc::string::String::from(
+            "the last import it called is not known: imports go straight to kernel32",
+        ),
+    };
+    [format!("fault at {place}{access}"), last]
+}
+
+/// Send a note about a program on its output: 32 bytes a message, as
+/// kernel32 sends its lines, but labelled as the kernel's (`log::NOTE`), so
+/// what reads it can show it without taking it for the program's own.
+fn send_note(text: &str) {
+    use corrode_abi::log;
+    let bytes = text.as_bytes();
+    let mut chunks = bytes.chunks(32).peekable();
+    while let Some(chunk) = chunks.next() {
+        let mut part = [0u8; 32];
+        part[..chunk.len()].copy_from_slice(chunk);
+        let label = if chunks.peek().is_some() { log::NOTE_TEXT } else { log::NOTE };
+        let mut words = [0u64; 4];
+        for (word, eight) in words.iter_mut().zip(part.chunks(8)) {
+            *word = u64::from_le_bytes(eight.try_into().unwrap_or([0; 8]));
+        }
+        let _ = ipc::send(WATCH_OUTPUT, ipc::Message { label, words }, None);
+    }
+}
+
 static WATCHES: SpinLock<alloc::vec::Vec<Watch>> = SpinLock::new(alloc::vec::Vec::new());
 /// A watcher's capabilities: the program's output and its view, send-only.
 const WATCH_OUTPUT: cap::CapPtr = 0;
