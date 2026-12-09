@@ -15,6 +15,10 @@
 #   NO_KVM=1        force TCG; don't hand /dev/kvm to the container
 #   NET=1           allow the container network access (normally none)
 #   CPUS=n          cores to give the guest (default 4); CPUS=1 for uniprocessor
+#
+# The test runner:
+#   ./corrode test-quick           the boot tests for what changed (SINCE=ref for a range)
+#   ./corrode test-all [-j N]      every test, N boot tests at a time (default 1)
 
 set -euo pipefail
 
@@ -39,6 +43,40 @@ if [ "$(basename "$ENGINE")" = "podman" ]; then
 fi
 
 CMD="${1:-}"
+
+# `-j N` is the runner's, not make's: it means N boot tests at once, each with
+# the guest CPUS and MEM it always had. Turned into JOBS before make sees it.
+if [ "$CMD" = "test-all" ] || [ "$CMD" = "test-quick" ]; then
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -j|--jobs) JOBS="${2:?corrode: $1 needs a number}"; shift 2;;
+            -j[0-9]*)  JOBS="${1#-j}"; shift;;
+            *) echo "corrode: $CMD takes only -j N (and SINCE=ref or TESTS=\"a-test b-test\" in the environment), not '$1'" >&2; exit 2;;
+        esac
+    done
+    set -- "$CMD"
+    # What changed is asked of git here, on the host: a worktree's .git points
+    # outside the one directory the container is given. The runner reads the
+    # list this leaves; without it (make run by hand in `./corrode shell`) it
+    # asks git itself.
+    if [ "$CMD" = "test-quick" ]; then
+        mkdir -p "$PROJECT_DIR/build"
+        if [ -n "${SINCE:-}" ]; then
+            basis="since $SINCE"
+            git -C "$PROJECT_DIR" diff --name-only "$SINCE" > "$PROJECT_DIR/build/test-changed.txt"
+        else
+            basis="the working tree against HEAD"
+            { git -C "$PROJECT_DIR" diff --name-only HEAD
+              git -C "$PROJECT_DIR" ls-files -o --exclude-standard; } | sort -u > "$PROJECT_DIR/build/test-changed.txt"
+            if [ ! -s "$PROJECT_DIR/build/test-changed.txt" ]; then
+                basis="the last commit (the tree is clean)"
+                git -C "$PROJECT_DIR" diff --name-only HEAD~1 HEAD > "$PROJECT_DIR/build/test-changed.txt"
+            fi
+        fi
+        echo "$basis" > "$PROJECT_DIR/build/test-changed.basis"
+    fi
+fi
 VNC_PORT="${VNC_PORT:-5900}"
 
 # ./corrode try: the shortest way to see it. Builds the build image if it is
@@ -74,7 +112,7 @@ fi
 
 # Build knobs the Makefile reads. Forwarded explicitly rather than by exporting
 # the whole environment, so what reaches the build is a short list you can see.
-for knob in CPUS MEM PROFILE FEATURES BOOT_TIMEOUT SHOT_DELAY MACHINE QEMU_EXTRA QEMU_DEVICES GPU STORE PASSCODE_FORM USB; do
+for knob in CPUS MEM PROFILE FEATURES BOOT_TIMEOUT SHOT_DELAY MACHINE QEMU_EXTRA QEMU_DEVICES GPU STORE PASSCODE_FORM USB JOBS SINCE TESTS RUNS; do
     if [ -n "${!knob:-}" ]; then
         args+=(-e "$knob=${!knob}")
     fi

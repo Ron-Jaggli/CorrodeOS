@@ -754,6 +754,9 @@ extern "C" fn trap_dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     crate::println!("rbp {:#018x}  r8  {:#018x}", frame_ref.rbp, frame_ref.r8);
 
     if from_user {
+        // Kept for the task's watcher, which says where it faulted.
+        let cr2 = if vector == 14 { read_cr2() } else { 0 };
+        crate::task::note_fault(frame_ref.rip, cr2, frame_ref.error_code);
         // `vector < 32`, checked above.
         if let Some((id, task)) = crate::task::finish_current(crate::task::Ending::Faulted(vector as u8)) {
             crate::println!("stopped    : task {id} ({task}); everything else carries on");

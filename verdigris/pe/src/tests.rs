@@ -986,3 +986,20 @@ fn the_stack_a_program_asks_for_is_read() {
     file[OPTIONAL + 72..OPTIONAL + 80].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(Pe::parse(&file, ALLOWED).unwrap().stack_reserve(), u64::MAX);
 }
+
+#[test]
+fn every_unresolved_import_is_named_not_just_the_first() {
+    let table = kernel32();
+    let exports = exports::Exports::parse(&table).expect("a table");
+    let file = importing(&[b"CreateThread", b"GetStdHandle", b"Sleep"]);
+    let pe = Pe::parse(&file, ALLOWED).unwrap();
+    let mut missing = Vec::new();
+    pe.each_unresolved(|dll, name| exports.find(dll, name), |import| missing.push((import.dll, import.name)));
+    assert_eq!(missing, [(&b"KERNEL32.dll"[..], &b"CreateThread"[..]), (&b"KERNEL32.dll"[..], &b"Sleep"[..])]);
+    // A program kernel32 serves whole has none.
+    let file = importing(&CONSOLE);
+    let pe = Pe::parse(&file, ALLOWED).unwrap();
+    let mut none = 0;
+    pe.each_unresolved(|dll, name| exports.find(dll, name), |_| none += 1);
+    assert_eq!(none, 0);
+}

@@ -498,3 +498,72 @@ taken here, and none is needed for phases 1 and 2:
 6. Mapping DLL images at run time (`LoadLibrary` after start), and from
    which capabilities, since a program that can write a file it can then
    map as code has, in effect, a JIT (section 2 and 5).
+7. Where a person's allowlists are kept between boots: proposed below,
+   not decided, not built.
+
+## Proposal: where a person's allowlists are kept
+
+**What has to be kept.** For each Windows program the person has given
+more than its own folder: the program (its path), and each directory or
+file it may see, read-only or read-write (section 4). Small: tens of
+entries, each a path. It changes only by the person's act: the file
+dialog's powerbox adds a file for a running program, and a list is
+edited in Settings or by hand. Today nothing is kept: `win` and Files
+give a program its own folder alone, and the list `start_windows` hands
+`fileview` is always empty.
+
+**What reads it.** Only the window server, at `RUN` (the runner's
+endpoint), to build the view's list before `fileview` starts. The program
+never sees it; it is the person's statement of what the program may see,
+so whoever can change it can widen a program's view. That is the weight
+of the choice.
+
+**Option A: a file in the vault**, `/etc/allow.conf` in the sealed root
+(or one file per program beside its `.exe`, `robot.allow`).
+- Needs: a writable, sealed root. Today the root is a tar sealed whole
+  and written only by a passcode change (`vault::reseal`, PROGRESS 80);
+  writing one file means sealing the whole tar again, which needs the
+  passcode or a key kept in memory -- the same open question as sealing
+  Settings (PROGRESS 111). Without a vault, the root is the boot medium,
+  read-only: nowhere to keep it.
+- Costs: everything A needs is the vault becoming a writable file system,
+  which it is not yet. Gains: the list is sealed with the files it is
+  about, travels with them, and a person can read it in Files. Any program
+  that can write the root could widen a view, so the root's writers would
+  have to be few (today: none).
+
+**Option B: a section of `desktop.conf`** (`allow.robot = /apps/shared
+rw`), beside the look.
+- Needs: `desktop.conf` to be writable, which it is not (the boot
+  medium's, or the vault's copy, read-only); Settings keeps its changes in
+  the theme words on sector 0 (`store::SAVE`), 32 bytes, which cannot
+  hold paths.
+- Costs: either the store grows a second record for text (a new on-disk
+  format, in the clear unless sealed as in A), or the lists are edited by
+  rebuilding the image. Gains: one familiar file for "my settings", and
+  the parsing (corrode-theme) is host-tested already.
+
+**Option C: a kernel-held list, set from Settings**, kept in a record of
+its own on the disk through the store (`store::write_sector`, a sector
+range after the vault's header area, two slots and a header written last
+as `reseal` does).
+- Needs: a new store record and its format; a Settings page to show and
+  change lists, behind a call only Settings may make (as `PASSCODE_SET`
+  is, PROGRESS 80) and only with the person present (the trusted prompt,
+  PROGRESS 101); the powerbox to append to it.
+- Costs: the most code: a format, a page, a call. In the clear on disk
+  unless it is sealed too (then it shares A's key question). Gains: the
+  narrowest writer -- the window server, on Settings' word -- and it works
+  with or without a vault, because it does not need the root to be
+  writable.
+
+**Recommendation: C**, sealed when there is a vault and the key question
+of PROGRESS 111 is settled, in the clear on the disk otherwise. It is the
+only one that does not wait for a writable root, its one writer is the
+same component that already reads it at `RUN`, and a change to a view is
+then always the person's act in Settings or the dialog, never a file some
+program could write. A and B both make "edit a file" the way to widen a
+program's view, and a file is what Windows programs are good at writing.
+
+**Not implemented.** Waiting for a decision; nothing here changes what
+any program sees today.

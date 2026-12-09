@@ -539,6 +539,26 @@ fn main() {
                     draw(&mut window, &theme, &passcode);
                 }
             }
+            // A passcode field takes a paste, as typing; it never copies out.
+            Event::Copy => {
+                if passcode.typed().is_some() {
+                    println!("copy refused: a passcode field is not copied");
+                }
+            }
+            Event::Paste => {
+                if let Some(typed) = passcode.typed() {
+                    let text = corrode_ui::clipboard_get();
+                    let before = typed.len();
+                    for character in text.chars().filter(|c| c.is_ascii_graphic() && *c != '#') {
+                        if typed.len() >= MOST {
+                            break;
+                        }
+                        typed.push(character);
+                    }
+                    println!("pasted {} characters into the passcode field", typed.len() - before);
+                    draw(&mut window, &theme, &passcode);
+                }
+            }
             Event::Close => {
                 println!("closed");
                 corrode_rt::exit();

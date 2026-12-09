@@ -10,6 +10,11 @@ MEM        ?= 512M
 # CPUS=1 to check the kernel still comes up on a uniprocessor.
 CPUS       ?= 4
 BOOT_TIMEOUT ?= 30
+# Where a boot test writes the logs it shares a name for with the others
+# (serial.log, the *-lines.log files). `build` for one test on its own;
+# scripts/test-run.sh gives each test it runs beside others a directory
+# under build/par/ so they do not overwrite one another.
+OUT        ?= build
 
 ifeq ($(PROFILE),release)
   CARGO_FLAGS := --release
@@ -75,7 +80,8 @@ QEMU_FLAGS  := $(QEMU_COMMON) -serial stdio
 VNC_DISPLAY ?= 0
 
 
-.PHONY: input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test demo-capture
+.PHONY: clock-load-test frames-test tmp-test clipboard-test complete-test rtc-test windowlist-test nodock-test input-test terminal-test close-test dock-test minimize-test settings-test churn-test shortcut-test resize-test files-test scrollback-test switcher-test cursor-test search-test reveal-test notify-test control-test lock-test snap-test history-test keys-test menu-test dock-menu-test title-test dock-windows-test double-click-test tile-test show-desktop-test shell-test magnify-test magnify-setting-test store-test passcode-test passcode-hash seal-test surfaces-test fade-test usb-test pe-test verify-test vault-test rekey-test win-test files-run-test grow-test zoom-test prompt-test demo-capture
+.PHONY: test-quick test-all
 .PHONY: all kernel user kernel32 iso vault-iso vault-disk run-vault run run-gui boot-test fault-test wx-test stack-test user-test screenshot specimen engine-shot check test fmt clippy clean-artifacts
 
 all: iso
@@ -121,6 +127,15 @@ test:
 # transcripts computed from the real firmware files when firmware/ has them.
 nv-test:
 	cargo test -p corrode-nv --target $(HOST_TARGET) -- --nocapture --test-threads=1
+
+# The boot tests, chosen or all, with a PASS/FAIL line each and the evidence
+# for a failure. The table of what each test exercises is scripts/tests.tbl.
+#   ./corrode test-quick           the tests for what changed (SINCE=ref for a range)
+#   ./corrode test-all [-j N]      every test, N boot tests at a time
+test-quick:
+	@bash scripts/test-run.sh quick
+test-all:
+	@bash scripts/test-run.sh all
 
 # What a title bar of glass costs the software renderer, built optimised.
 glass-bench:
@@ -177,13 +192,17 @@ HELLO_C_EXE := build/hello-c.exe
 # hand, prints "NAME: N of M checks passed", and exits with its failures.
 C_TESTS := args printf heap files strings stdout bigstack
 C_TEST_EXES := $(C_TESTS:%=build/c/%.exe)
+# Staged, not scored as C tests: threads.exe, which Verdigris refuses for
+# imports it does not have (win --why), and two that fault (null.exe
+# writes through a null pointer, illegal.exe executes ud2).
+C_EXTRA_EXES := build/c/threads.exe build/c/null.exe build/c/illegal.exe
 ROOT_FILES := $(shell find root 2>/dev/null)
 # With reader.exe at /programs/reader, spin.exe (which never ends) at
 # /programs/spin, fault.exe (which faults) at /programs/fault and dir.exe
 # (compiled, not assembled) at /programs/dir, for the terminal's `win`:
 # after
 # every other top folder, so none of them moves in Files.
-$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) verdigris/c/lines.txt
+$(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(HELLO_C_EXE) $(C_TEST_EXES) $(C_EXTRA_EXES) verdigris/c/lines.txt
 	@mkdir -p build
 	@rm -rf build/root_staged && cp -r root build/root_staged
 	@mkdir -p build/root_staged/programs/reader && cp $(READER_EXE) build/root_staged/programs/reader/reader.exe
@@ -191,7 +210,7 @@ $(ROOT_TAR): $(ROOT_FILES) $(READER_EXE) $(SPIN_EXE) $(DIR_EXE) $(FAULT_EXE) $(H
 	@mkdir -p build/root_staged/programs/fault && cp $(FAULT_EXE) build/root_staged/programs/fault/fault.exe
 	@mkdir -p build/root_staged/programs/dir && cp $(DIR_EXE) build/root_staged/programs/dir/dir.exe
 	@mkdir -p build/root_staged/programs/c && cp $(HELLO_C_EXE) build/root_staged/programs/c/hello.exe
-	@cp $(C_TEST_EXES) verdigris/c/lines.txt build/root_staged/programs/c/
+	@cp $(C_TEST_EXES) $(C_EXTRA_EXES) verdigris/c/lines.txt build/root_staged/programs/c/
 	tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/root_staged -cf $@ .
 
@@ -343,10 +362,10 @@ run-gui: iso
 # after BOOT_TIMEOUT seconds (the kernel halts rather than exiting, so a
 # timeout is the expected way this ends, not a failure).
 boot-test: iso
-	@echo "booting for $(BOOT_TIMEOUT)s, serial -> build/serial.log"
+	@echo "booting for $(BOOT_TIMEOUT)s, serial -> $(OUT)/serial.log"
 	@timeout --foreground $(BOOT_TIMEOUT) \
 	    qemu-system-x86_64 $(QEMU_FLAGS) < /dev/null \
-	    | tee build/serial.log; \
+	    | tee $(OUT)/serial.log; \
 	  status=$$?; \
 	  if [ $$status -ne 0 ] && [ $$status -ne 124 ]; then exit $$status; fi
 	@echo "--- serial log captured ---"
@@ -376,39 +395,39 @@ nvidia-test: iso
 # kernel32 and its WriteFile reached the log.
 pe-test: iso
 	@timeout --foreground $(BOOT_TIMEOUT) \
-	    qemu-system-x86_64 $(QEMU_FLAGS) < /dev/null > build/serial.log 2>&1 || true
-	@grep -a "^verdigris \|^hello.exe \|^console.exe\|^reader.exe \|^fileview " build/serial.log || echo "pe-test: nothing from Verdigris"
-	@grep -aq "^hello.exe  : hello from a PE, over int 0x80" build/serial.log \
+	    qemu-system-x86_64 $(QEMU_FLAGS) < /dev/null > $(OUT)/serial.log 2>&1 || true
+	@grep -a "^verdigris \|^hello.exe \|^console.exe\|^reader.exe \|^fileview " $(OUT)/serial.log || echo "pe-test: nothing from Verdigris"
+	@grep -aq "^hello.exe  : hello from a PE, over int 0x80" $(OUT)/serial.log \
 	    && echo "pe-test: a Windows program said its line             PASS" \
 	    || echo "pe-test: a Windows program said its line             FAIL"
-	@grep -aq "^console.exe: hello from kernel32, via WriteFile" build/serial.log \
+	@grep -aq "^console.exe: hello from kernel32, via WriteFile" $(OUT)/serial.log \
 	    && echo "pe-test: ...and one through kernel32's WriteFile     PASS" \
 	    || echo "pe-test: ...and one through kernel32's WriteFile     FAIL"
-	@test $$(grep -a "^verdigris " build/serial.log | grep -ac "PASS") -eq 13 \
-	    && ! grep -a "^verdigris " build/serial.log | grep -aq "FAIL" \
+	@test $$(grep -a "^verdigris " $(OUT)/serial.log | grep -ac "PASS") -eq 13 \
+	    && ! grep -a "^verdigris " $(OUT)/serial.log | grep -aq "FAIL" \
 	    && echo "pe-test: the kernel's 13 Verdigris checks pass       PASS" \
 	    || echo "pe-test: the kernel's 13 Verdigris checks pass       FAIL"
 	@# Phase 3: reader.exe, in /docs, allowed /etc/motd besides. Whole
 	@# lines are matched, so without the serial port's carriage returns.
-	@tr -d '\r' < build/serial.log > build/pe-lines.log
+	@tr -d '\r' < $(OUT)/serial.log > $(OUT)/pe-lines.log
 	@motd=$$(head -1 root/etc/motd); keys=$$(head -1 root/docs/keys.txt); \
-	grep -aqxF "reader.exe : keys.txt: $$keys" build/pe-lines.log \
-	    && grep -aqxF "reader.exe : c:/Etc/MOTD: $$motd" build/pe-lines.log \
-	    && grep -aqxF "reader.exe : ..\..\etc\motd: $$motd" build/pe-lines.log \
-	    && test $$(grep -acxF "reader.exe : GetFileSize and the next ReadFile agree" build/pe-lines.log) -eq 4 \
+	grep -aqxF "reader.exe : keys.txt: $$keys" $(OUT)/pe-lines.log \
+	    && grep -aqxF "reader.exe : c:/Etc/MOTD: $$motd" $(OUT)/pe-lines.log \
+	    && grep -aqxF "reader.exe : ..\..\etc\motd: $$motd" $(OUT)/pe-lines.log \
+	    && test $$(grep -acxF "reader.exe : GetFileSize and the next ReadFile agree" $(OUT)/pe-lines.log) -eq 4 \
 	    && echo "pe-test: reader.exe reads what it may, any spelling  PASS" \
 	    || echo "pe-test: reader.exe reads what it may, any spelling  FAIL"
-	@grep -aqxF 'reader.exe : C:\etc\desktop.conf: not there (2, ERROR_FILE_NOT_FOUND)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : C:\etc\nothing.txt: not there (2, ERROR_FILE_NOT_FOUND)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : C:\home\hello.txt: not there (3, ERROR_PATH_NOT_FOUND)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : D:\etc\motd: not there (3, ERROR_PATH_NOT_FOUND)' build/pe-lines.log \
+	@grep -aqxF 'reader.exe : C:\etc\desktop.conf: not there (2, ERROR_FILE_NOT_FOUND)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : C:\etc\nothing.txt: not there (2, ERROR_FILE_NOT_FOUND)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : C:\home\hello.txt: not there (3, ERROR_PATH_NOT_FOUND)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : D:\etc\motd: not there (3, ERROR_PATH_NOT_FOUND)' $(OUT)/pe-lines.log \
 	    && echo "pe-test: ...the rest is absent, as a missing name is PASS" \
 	    || echo "pe-test: ...the rest is absent, as a missing name is FAIL"
-	@grep -aqxF 'reader.exe : C:\etc\motd, to write: read-only (19, ERROR_WRITE_PROTECT)' build/pe-lines.log \
+	@grep -aqxF 'reader.exe : C:\etc\motd, to write: read-only (19, ERROR_WRITE_PROTECT)' $(OUT)/pe-lines.log \
 	    && echo "pe-test: ...and nothing it sees can be written       PASS" \
 	    || echo "pe-test: ...and nothing it sees can be written       FAIL"
 	@# Listings: each search's names on one line, then why it ended.
-	@listed() { grep -aF "reader.exe : $$1: " build/pe-lines.log | sed 's/.*: //' | tr '\n' ' '; }; \
+	@listed() { grep -aF "reader.exe : $$1: " $(OUT)/pe-lines.log | sed 's/.*: //' | tr '\n' ' '; }; \
 	end='no more (18, ERROR_NO_MORE_FILES) '; \
 	test "$$(listed 'C:\*')" = "docs\ etc\ $$end" \
 	    && test "$$(listed 'C:\etc\*')" = ".\ ..\ motd $$end" \
@@ -416,27 +435,27 @@ pe-test: iso
 	    && test "$$(listed 'C:\etc\m?td')" = "motd $$end" \
 	    && echo "pe-test: a search shows only what the view shows    PASS" \
 	    || echo "pe-test: a search shows only what the view shows    FAIL"
-	@grep -aqxF 'reader.exe : C:\etc\desktop.c*: not there (2, ERROR_FILE_NOT_FOUND)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : C:\home\*: not there (3, ERROR_PATH_NOT_FOUND)' build/pe-lines.log \
+	@grep -aqxF 'reader.exe : C:\etc\desktop.c*: not there (2, ERROR_FILE_NOT_FOUND)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : C:\home\*: not there (3, ERROR_PATH_NOT_FOUND)' $(OUT)/pe-lines.log \
 	    && echo "pe-test: ...and finds a hidden name as a missing one PASS" \
 	    || echo "pe-test: ...and finds a hidden name as a missing one FAIL"
 	@# The current directory: moved, followed by a relative open, shown and
 	@# made full only as C:\ paths.
 	@motd=$$(head -1 root/etc/motd); \
-	grep -aqxF 'reader.exe : current directory: C:\docs' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(..\etc): done' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : current directory: C:\etc' build/pe-lines.log \
-	    && grep -aqxF "reader.exe : motd: $$motd" build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : GetFullPathNameW(..\home\hello.txt): C:\home\hello.txt, file part hello.txt' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : GetFullPathNameW(..\..\..\x): C:\x, file part x' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(C:\home): not there (2, ERROR_FILE_NOT_FOUND)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(C:\etc\motd): not a directory (267, ERROR_DIRECTORY)' build/pe-lines.log \
-	    && grep -aqxF 'reader.exe : current directory: C:\' build/pe-lines.log \
+	grep -aqxF 'reader.exe : current directory: C:\docs' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(..\etc): done' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : current directory: C:\etc' $(OUT)/pe-lines.log \
+	    && grep -aqxF "reader.exe : motd: $$motd" $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : GetFullPathNameW(..\home\hello.txt): C:\home\hello.txt, file part hello.txt' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : GetFullPathNameW(..\..\..\x): C:\x, file part x' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(C:\home): not there (2, ERROR_FILE_NOT_FOUND)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : SetCurrentDirectoryW(C:\etc\motd): not a directory (267, ERROR_DIRECTORY)' $(OUT)/pe-lines.log \
+	    && grep -aqxF 'reader.exe : current directory: C:\' $(OUT)/pe-lines.log \
 	    && echo "pe-test: the current directory moves inside the view PASS" \
 	    || echo "pe-test: the current directory moves inside the view FAIL"
 	@# Every path it was given -- current directories, full paths -- is a
 	@# C:\ path; a real one would start with `/`.
-	@given=$$(grep -aE '^reader.exe : (current directory|GetFullPathNameW\([^)]*\)): ' build/pe-lines.log \
+	@given=$$(grep -aE '^reader.exe : (current directory|GetFullPathNameW\([^)]*\)): ' $(OUT)/pe-lines.log \
 	          | sed 's/^[^:]*: [^:]*: //'); \
 	test $$(printf '%s\n' "$$given" | grep -c .) -eq 5 \
 	    && ! printf '%s\n' "$$given" | grep -vq '^C:\\[^/]*$$' \
@@ -450,7 +469,7 @@ screenshot: iso
 	@rm -f build/frame.ppm build/frame.png
 	@( sleep $(SHOT_DELAY); echo "screendump build/frame.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
 	@test -s build/frame.ppm || { echo "screendump produced nothing"; exit 1; }
 	@pnmtopng build/frame.ppm > build/frame.png 2>/dev/null
 	@rm -f build/frame.ppm
@@ -481,8 +500,8 @@ input-test: iso
 	   echo "mouse_button 0"; sleep 1; \
 	   echo "screendump build/input.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|ps2|panel|terminal) " build/serial.log || echo "input-test: nothing from the input path"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|ps2|panel|terminal) " $(OUT)/serial.log || echo "input-test: nothing from the input path"
 	@test -s build/input.ppm && pnmtopng build/input.ppm > build/input.png 2>/dev/null && rm -f build/input.ppm && echo "wrote build/input.png" || true
 
 # Open Files from the dock, then work it from the keyboard: down twice to
@@ -498,12 +517,12 @@ files-test: iso
 	   for n in 1 2 3; do echo "mouse_move 0 0 -1"; sleep 0.4; done; \
 	   echo "screendump build/files.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(dock|files) " build/serial.log || echo "files-test: nothing from Files"
-	@grep -q "^files      : /etc (3 items)" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(dock|files) " $(OUT)/serial.log || echo "files-test: nothing from Files"
+	@grep -q "^files      : /etc (3 items)" $(OUT)/serial.log \
 	    && echo "files-test: opened /etc from the keyboard            PASS" \
 	    || echo "files-test: opened /etc from the keyboard            FAIL"
-	@grep -q "now says Files - etc" build/serial.log \
+	@grep -q "now says Files - etc" $(OUT)/serial.log \
 	    && echo "files-test: the title bar names the folder           PASS" \
 	    || echo "files-test: the title bar names the folder           FAIL"
 	@test -s build/files.ppm && pnmtopng build/files.ppm > build/files.png 2>/dev/null && rm -f build/files.ppm && echo "wrote build/files.png" || true
@@ -520,15 +539,15 @@ files-run-test: iso
 	   for key in down down down down ret down down ret down ret; do echo "sendkey $$key"; sleep 0.6; done; sleep 3; \
 	   echo "screendump build/files-run.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@tr -d '\r' < build/serial.log > build/files-run-lines.log
-	@grep -a "^files      : dir.exe\|^desktop    : /programs/dir" build/files-run-lines.log || echo "files-run-test: nothing from dir.exe"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@tr -d '\r' < $(OUT)/serial.log > $(OUT)/files-run-lines.log
+	@grep -a "^files      : dir.exe\|^desktop    : /programs/dir" $(OUT)/files-run-lines.log || echo "files-run-test: nothing from dir.exe"
 	@size=$$(stat -c %s $(DIR_EXE)) \
-	    && grep -aqxF 'desktop    : /programs/dir/dir.exe started for Files, seeing /programs/dir alone' build/files-run-lines.log \
-	    && grep -aqxF "files      : dir.exe: dir.exe  $$size" build/files-run-lines.log \
-	    && grep -aqxF "files      : dir.exe: 1 files, $$size bytes" build/files-run-lines.log \
-	    && grep -aqxF 'files      : dir.exe: ended after 2 lines' build/files-run-lines.log \
-	    && grep -aqE '^verdigris  : moved from 0x140000000 to 0x400000, [1-9][0-9]* relocations$$' build/files-run-lines.log \
+	    && grep -aqxF 'desktop    : /programs/dir/dir.exe started for Files, seeing /programs/dir alone' $(OUT)/files-run-lines.log \
+	    && grep -aqxF "files      : dir.exe: dir.exe  $$size" $(OUT)/files-run-lines.log \
+	    && grep -aqxF "files      : dir.exe: 1 files, $$size bytes" $(OUT)/files-run-lines.log \
+	    && grep -aqxF 'files      : dir.exe: ended after 2 lines' $(OUT)/files-run-lines.log \
+	    && grep -aqE '^verdigris  : moved from 0x140000000 to 0x400000, [1-9][0-9]* relocations$$' $(OUT)/files-run-lines.log \
 	    && echo "files-run-test: Return on dir.exe ran it, its folder alone PASS" \
 	    || echo "files-run-test: Return on dir.exe ran it, its folder alone FAIL"
 	@test -s build/files-run.ppm && pnmtopng build/files-run.ppm > build/files-run.png 2>/dev/null && rm -f build/files-run.ppm && echo "wrote build/files-run.png" || true
@@ -546,9 +565,9 @@ scrollback-test: iso
 	   for n in 1 2 3 4; do echo "mouse_move 0 0 1"; sleep 0.3; done; sleep 0.5; \
 	   echo "screendump build/scrollback.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^terminal .*lines back" build/serial.log || echo "scrollback-test: the terminal never scrolled"
-	@grep -q "^terminal   : 12 lines back" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^terminal .*lines back" $(OUT)/serial.log || echo "scrollback-test: the terminal never scrolled"
+	@grep -q "^terminal   : 12 lines back" $(OUT)/serial.log \
 	    && echo "scrollback-test: the wheel scrolled the terminal back  PASS" \
 	    || echo "scrollback-test: the wheel scrolled the terminal back  FAIL"
 	@test -s build/scrollback.ppm && pnmtopng build/scrollback.ppm > build/scrollback.png 2>/dev/null && rm -f build/scrollback.ppm && echo "wrote build/scrollback.png" || true
@@ -570,10 +589,10 @@ switcher-test: iso
 	   echo "sendkey alt-tab 3000"; sleep 5; \
 	   echo "screendump build/switcher.ppm"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^desktop .*switch" build/serial.log || echo "switcher-test: no switcher"
-	@grep -q "^desktop    : switched to window 2" build/serial.log \
-	    && test "$$(grep -c '^desktop    : switcher up, 3 windows' build/serial.log)" = 2 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^desktop .*switch" $(OUT)/serial.log || echo "switcher-test: no switcher"
+	@grep -q "^desktop    : switched to window 2" $(OUT)/serial.log \
+	    && test "$$(grep -c '^desktop    : switcher up, 3 windows' $(OUT)/serial.log)" = 2 \
 	    && echo "switcher-test: Alt+Tab showed three and switched     PASS" \
 	    || echo "switcher-test: Alt+Tab showed three and switched     FAIL"
 	@test -s build/switcher.ppm && pnmtopng build/switcher.ppm > build/switcher.png 2>/dev/null && rm -f build/switcher.ppm && echo "wrote build/switcher.png" || true
@@ -590,10 +609,10 @@ cursor-test: iso
 	   echo "mouse_move 0 154"; sleep 0.8; \
 	   echo "screendump build/cursor.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "pointer is now" build/serial.log || echo "cursor-test: the pointer never changed"
-	@grep -q "pointer is now Across" build/serial.log \
-	    && grep -q "pointer is now Falling" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "pointer is now" $(OUT)/serial.log || echo "cursor-test: the pointer never changed"
+	@grep -q "pointer is now Across" $(OUT)/serial.log \
+	    && grep -q "pointer is now Falling" $(OUT)/serial.log \
 	    && echo "cursor-test: resize arrows over an edge and a corner  PASS" \
 	    || echo "cursor-test: resize arrows over an edge and a corner  FAIL"
 	@test -s build/cursor.ppm && pnmtopng build/cursor.ppm > build/cursor.png 2>/dev/null && rm -f build/cursor.ppm && echo "wrote build/cursor.png" || true
@@ -608,10 +627,10 @@ search-test: iso
 	   echo "screendump build/search.ppm"; sleep 1.5; \
 	   echo "sendkey ret"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^desktop .*search|^dock .*Settings" build/serial.log || echo "search-test: no search"
-	@grep -q 'search "s" opens Settings' build/serial.log \
-	    && grep -q "dock       : started Settings" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^desktop .*search|^dock .*Settings" $(OUT)/serial.log || echo "search-test: no search"
+	@grep -q 'search "s" opens Settings' $(OUT)/serial.log \
+	    && grep -q "dock       : started Settings" $(OUT)/serial.log \
 	    && echo "search-test: Alt+Space, s, Return opened Settings    PASS" \
 	    || echo "search-test: Alt+Space, s, Return opened Settings    FAIL"
 	@test -s build/search.ppm && pnmtopng build/search.ppm > build/search.png 2>/dev/null && rm -f build/search.ppm && echo "wrote build/search.png" || true
@@ -626,9 +645,9 @@ reveal-test: iso
 	   echo "sendkey ret"; sleep 2.5; \
 	   echo "screendump build/reveal.ppm"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^desktop .*search|^files " build/serial.log || echo "reveal-test: no search"
-	@grep -q "^files      : showing /etc/motd" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^desktop .*search|^files " $(OUT)/serial.log || echo "reveal-test: no search"
+	@grep -q "^files      : showing /etc/motd" $(OUT)/serial.log \
 	    && echo "reveal-test: search found motd and Files showed it   PASS" \
 	    || echo "reveal-test: search found motd and Files showed it   FAIL"
 	@test -s build/reveal.ppm && pnmtopng build/reveal.ppm > build/reveal.png 2>/dev/null && rm -f build/reveal.ppm && echo "wrote build/reveal.png" || true
@@ -648,12 +667,12 @@ notify-test: iso
 	   echo "mouse_move 230 -350"; sleep 0.2; echo "mouse_move 200 -340"; sleep 0.3; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^notify |notification" build/serial.log || echo "notify-test: no notification"
-	@grep -q "^notify     : Terminal: build done" build/serial.log \
-	    && grep -q "notification from Terminal shown" build/serial.log \
-	    && grep -q "notification dismissed" build/serial.log \
-	    && test "$$(grep -c 'notification gone' build/serial.log)" = 2 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^notify |notification" $(OUT)/serial.log || echo "notify-test: no notification"
+	@grep -q "^notify     : Terminal: build done" $(OUT)/serial.log \
+	    && grep -q "notification from Terminal shown" $(OUT)/serial.log \
+	    && grep -q "notification dismissed" $(OUT)/serial.log \
+	    && test "$$(grep -c 'notification gone' $(OUT)/serial.log)" = 2 \
 	    && echo "notify-test: one banner timed out, one was clicked   PASS" \
 	    || echo "notify-test: one banner timed out, one was clicked   FAIL"
 	@test -s build/notify.ppm && pnmtopng build/notify.ppm > build/notify.png 2>/dev/null && rm -f build/notify.ppm && echo "wrote build/notify.png" || true
@@ -671,11 +690,11 @@ control-test: iso
 	   echo "mouse_move 155 -60"; sleep 0.4; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^control |popover|Control Center" build/serial.log || echo "control-test: no Control Center"
-	@grep -q "^control    : Dark Mode turned Off" build/serial.log \
-	    && grep -q "^control    : closed" build/serial.log \
-	    && test "$$(grep -c '^control    : open' build/serial.log)" = 1 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^control |popover|Control Center" $(OUT)/serial.log || echo "control-test: no Control Center"
+	@grep -q "^control    : Dark Mode turned Off" $(OUT)/serial.log \
+	    && grep -q "^control    : closed" $(OUT)/serial.log \
+	    && test "$$(grep -c '^control    : open' $(OUT)/serial.log)" = 1 \
 	    && echo "control-test: clock opened it, toggled, clock closed it PASS" \
 	    || echo "control-test: clock opened it, toggled, clock closed it FAIL"
 	@test -s build/control.ppm && pnmtopng build/control.ppm > build/control.png 2>/dev/null && rm -f build/control.ppm && echo "wrote build/control.png" || true
@@ -696,11 +715,11 @@ lock-test: iso
 	   echo "mouse_move 0 -60"; sleep 0.4; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^lock |covered|switcher up|search up" build/serial.log || echo "lock-test: no lock screen"
-	@test "$$(grep -c '^lock       : locked' build/serial.log)" = 2 \
-	    && test "$$(grep -c '^lock       : unlocked' build/serial.log)" = 2 \
-	    && ! grep -q "switcher up\|search up" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^lock |covered|switcher up|search up" $(OUT)/serial.log || echo "lock-test: no lock screen"
+	@test "$$(grep -c '^lock       : locked' $(OUT)/serial.log)" = 2 \
+	    && test "$$(grep -c '^lock       : unlocked' $(OUT)/serial.log)" = 2 \
+	    && ! grep -q "switcher up\|search up" $(OUT)/serial.log \
 	    && echo "lock-test: locked twice, shortcuts held off, unlocked twice PASS" \
 	    || echo "lock-test: locked twice, shortcuts held off, unlocked twice FAIL"
 	@test -s build/lock.ppm && pnmtopng build/lock.ppm > build/lock.png 2>/dev/null && rm -f build/lock.ppm && echo "wrote build/lock.png" || true
@@ -730,13 +749,13 @@ snap-test: iso
 	   echo "mouse_button 0"; sleep 1.2; \
 	   echo "screendump build/unsnapped.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "snapped|is now" build/serial.log || echo "snap-test: nothing snapped"
-	@grep -q "snapped Left" build/serial.log && grep -q "snapped Right" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "snapped|is now" $(OUT)/serial.log || echo "snap-test: nothing snapped"
+	@grep -q "snapped Left" $(OUT)/serial.log && grep -q "snapped Right" $(OUT)/serial.log \
 	    && echo "snap-test: dragged to the left half, then the right  PASS" \
 	    || echo "snap-test: dragged to the left half, then the right  FAIL"
-	@test "$$(grep -c 'unsnapped to 600x340' build/serial.log)" = 2 \
-	    && grep "is now" build/serial.log | tail -1 | grep -q "600x340" \
+	@test "$$(grep -c 'unsnapped to 600x340' $(OUT)/serial.log)" = 2 \
+	    && grep "is now" $(OUT)/serial.log | tail -1 | grep -q "600x340" \
 	    && echo "snap-test: dragged away, back to its own size       PASS" \
 	    || echo "snap-test: dragged away, back to its own size       FAIL"
 	@test -s build/snap.ppm && pnmtopng build/snap.ppm > build/snap.png 2>/dev/null && rm -f build/snap.ppm && echo "wrote build/snap.png" || true
@@ -760,17 +779,17 @@ history-test: iso
 	   echo "screendump build/history-cleared.ppm"; sleep 1; \
 	   for key in right right ret; do echo "sendkey $$key"; sleep 0.4; done; sleep 0.8; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^notify |recent notifications" build/serial.log || echo "history-test: nothing"
-	@grep -q "^control    : 2 recent notifications" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^notify |recent notifications" $(OUT)/serial.log || echo "history-test: nothing"
+	@grep -q "^control    : 2 recent notifications" $(OUT)/serial.log \
 	    && echo "history-test: Control Center listed both notifications PASS" \
 	    || echo "history-test: Control Center listed both notifications FAIL"
-	@grep -q "^control    : cleared the notifications" build/serial.log \
-	    && grep -q "recent notifications cleared" build/serial.log \
-	    && grep -q "^control    : the card resizes for 0 notification(s)" build/serial.log \
+	@grep -q "^control    : cleared the notifications" $(OUT)/serial.log \
+	    && grep -q "recent notifications cleared" $(OUT)/serial.log \
+	    && grep -q "^control    : the card resizes for 0 notification(s)" $(OUT)/serial.log \
 	    && echo "history-test: Clear emptied the list                 PASS" \
 	    || echo "history-test: Clear emptied the list                 FAIL"
-	@grep -q "^control    : Glass turned Clear" build/serial.log \
+	@grep -q "^control    : Glass turned Clear" $(OUT)/serial.log \
 	    && echo "history-test: the Glass tile went on to Clear        PASS" \
 	    || echo "history-test: the Glass tile went on to Clear        FAIL"
 	@test -s build/history.ppm && pnmtopng build/history.ppm > build/history.png 2>/dev/null && rm -f build/history.ppm && echo "wrote build/history.png" || true
@@ -787,13 +806,207 @@ zoom-test: iso
 	   echo "screendump build/zoom-in.ppm"; sleep 1.5; \
 	   echo "screendump build/zoom.ppm"; sleep 0.5; echo quit ) \
 	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "zooms in" build/serial.log || echo "zoom-test: no window opened"
-	@grep -q "^desktop    : window [0-9]* zooms in from [0-9]*%" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "zooms in" $(OUT)/serial.log || echo "zoom-test: no window opened"
+	@grep -q "^desktop    : window [0-9]* zooms in from [0-9]*%" $(OUT)/serial.log \
 	    && echo "zoom-test: the terminal zoomed in as it opened        PASS" \
 	    || echo "zoom-test: the terminal zoomed in as it opened        FAIL"
 	@test -s build/zoom-in.ppm && pnmtopng build/zoom-in.ppm > build/zoom-in.png 2>/dev/null && rm -f build/zoom-in.ppm || true
 	@test -s build/zoom.ppm && pnmtopng build/zoom.ppm > build/zoom.png 2>/dev/null && rm -f build/zoom.ppm && echo "wrote build/zoom.png" || true
+
+# An image like the ISO but for lines added to its /etc/desktop.conf:
+# $(call conf_iso,NAME,LINES) makes build/NAME.iso (LINES as printf takes them).
+define conf_iso
+	@rm -rf build/$(1)_root build/$(1)_iso_root build/$(1).iso
+	@cp -r root build/$(1)_root && printf '$(2)' >> build/$(1)_root/etc/desktop.conf
+	@cp -r $(ISO_ROOT) build/$(1)_iso_root
+	@tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
+	    --mtime=@0 --mode=u+rw,go+r,go-w -C build/$(1)_root -cf build/$(1)_iso_root/boot/files/root.tar .
+	@LIMINE_DIR=$(LIMINE_DIR) bash scripts/seal-iso.sh build/$(1)_iso_root build/$(1).iso > /dev/null 2>&1
+endef
+
+# `dock = off`, and Alt+, still brings Settings: started through the
+# launcher the dock would have asked; Alt+, again only focuses it.
+# build/nodock.png is the desktop with Settings and no dock.
+nodock-test: iso
+	$(call conf_iso,nodock,\ndock = off\n)
+	@rm -f build/nodock.ppm build/nodock.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "sendkey alt-comma"; sleep 2; echo "sendkey alt-comma"; sleep 1.5; \
+	   echo "screendump build/nodock.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),build/nodock.iso,$(QEMU_COMMON)) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^(desktop|settings|dock) " $(OUT)/serial.log | grep -v "PASS\|pointer moved" | tail -8
+	@! grep -aq "^dock       : " $(OUT)/serial.log \
+	    && test "$$(grep -ac '^desktop    : starting Settings without a dock' $(OUT)/serial.log)" = 1 \
+	    && grep -aq "^settings   : " $(OUT)/serial.log \
+	    && echo "nodock-test: Alt+, starts Settings with the dock off   PASS" \
+	    || echo "nodock-test: Alt+, starts Settings with the dock off   FAIL"
+	@test -s build/nodock.ppm && pnmtopng build/nodock.ppm > build/nodock.png 2>/dev/null && rm -f build/nodock.ppm && echo "wrote build/nodock.png" || true
+
+# /tmp: written in a terminal, seen in Files. "mkdir /tmp/notes", "cp
+# /etc/motd /tmp/notes", then "touch /README" (refused: read-only, so no
+# third write). Files from the dock: down to tmp (after docs, etc, home,
+# programs), Return, Return into notes: "/tmp/notes (1 items)".
+# build/tmp.png is Files showing it beside the terminal.
+TMP_TYPE := m k d i r spc slash t m p slash n o t e s ret \
+            c p spc slash e t c slash m o t d spc slash t m p slash n o t e s ret \
+            t o u c h spc slash shift-r shift-e shift-a shift-d shift-m shift-e ret
+tmp-test: iso
+	@rm -f build/tmp.ppm build/tmp.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(TMP_TYPE); do echo "sendkey $$key"; sleep 0.12; done; sleep 1; \
+	   echo "mouse_move -56 0"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in down down down down down ret down ret; do echo "sendkey $$key"; sleep 0.6; done; sleep 1; \
+	   echo "screendump build/tmp.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^tmp |^files      : /tmp|^terminal   : [$$] (mkdir|cp|touch)" $(OUT)/serial.log || echo "tmp-test: nothing"
+	@test "$$(grep -ac '^tmp        : task [0-9]* wrote /tmp' $(OUT)/serial.log)" = 2 \
+	    && grep -aq "^files      : /tmp/notes (1 items)" $(OUT)/serial.log \
+	    && echo "tmp-test: written in the terminal, seen in Files      PASS" \
+	    || echo "tmp-test: written in the terminal, seen in Files      FAIL"
+	@test -s build/tmp.ppm && pnmtopng build/tmp.ppm > build/tmp.png 2>/dev/null && rm -f build/tmp.ppm && echo "wrote build/tmp.png" || true
+
+# Verdigris failing usefully, in a terminal in /programs/c: `win --list`
+# (what Verdigris has, from kernel32's export table), `win --why
+# threads.exe` (every import it lacks, nothing run), `win threads.exe`
+# (refused, with the same list), then `win null.exe` and `win illegal.exe`,
+# which fault: each says where, as module + offset (build/winwhy.png).
+WINWHY_CD := c d spc slash p r o g r a m s slash c ret
+WINWHY_LIST := w i n spc minus minus l i s t ret
+WINWHY_WHY := w i n spc minus minus w h y spc t h r e a d s dot e x e ret
+WINWHY_REFUSED := w i n spc t h r e a d s dot e x e ret
+WINWHY_NULL := w i n spc n u l l dot e x e ret
+WINWHY_ILLEGAL := w i n spc i l l e g a l dot e x e ret
+winwhy-test: iso
+	@rm -f build/winwhy.ppm build/winwhy.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for line in "$(WINWHY_CD)" "$(WINWHY_LIST)" "$(WINWHY_WHY)" "$(WINWHY_REFUSED)" "$(WINWHY_NULL)" "$(WINWHY_ILLEGAL)"; do \
+	       for key in $$line; do echo "sendkey $$key"; sleep 0.12; done; sleep 3; \
+	   done; \
+	   echo "screendump build/winwhy.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 120 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^terminal   : win|^win-watch" $(OUT)/serial.log | cut -c1-150 || echo "winwhy-test: nothing"
+	@grep -aqE "^terminal   : win --list: [1-9][0-9]* functions" $(OUT)/serial.log \
+	    && test "$$(grep -acE '^terminal   : win: /programs/c/threads.exe: [1-9][0-9]* imports Verdigris does not have' $(OUT)/serial.log)" = 2 \
+	    && ! grep -aq "^desktop    : /programs/c/threads.exe started" $(OUT)/serial.log \
+	    && echo "winwhy-test: --list, --why and a refusal say what lacks PASS" \
+	    || echo "winwhy-test: --list, --why and a refusal say what lacks FAIL"
+	@grep -aqE "^win-watch  : null.exe: fault at null.exe\+0x[0-9a-f]+, writing 0x0" $(OUT)/serial.log \
+	    && grep -aqE "^win-watch  : illegal.exe: fault at illegal.exe\+0x[0-9a-f]+[[:space:]]*$$" $(OUT)/serial.log \
+	    && grep -aqE "^terminal   : win: illegal.exe faulted: illegal instruction" $(OUT)/serial.log \
+	    && echo "winwhy-test: a fault says where, as module + offset    PASS" \
+	    || echo "winwhy-test: a fault says where, as module + offset    FAIL"
+	@test -s build/winwhy.ppm && pnmtopng build/winwhy.ppm > build/winwhy.png 2>/dev/null && rm -f build/winwhy.ppm && echo "wrote build/winwhy.png" || true
+
+# The clipboard. In a terminal: "echo ab", Alt+C copies the line, Ctrl+C
+# drops it, Alt+V twice types it back twice, Return runs "echo abecho ab".
+# Then Settings, its Change passcode row: "1234" typed, Alt+C refused (a
+# passcode field never copies out), Alt+V pastes "echoab" into it
+# (build/clipboard.png): the clipboard still holds only the terminal's.
+CLIPBOARD_TYPE := e c h o spc a b alt-c ctrl-c alt-v alt-v ret
+clipboard-test: iso
+	@rm -f build/clipboard.ppm build/clipboard.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(CLIPBOARD_TYPE); do echo "sendkey $$key"; sleep 0.3; done; sleep 1; \
+	   echo "mouse_move 56 0"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 2.5; \
+	   echo "mouse_move -144 -69"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 0.5; \
+	   for key in 1 2 3 4 alt-c alt-v; do echo "sendkey $$key"; sleep 0.3; done; sleep 1; \
+	   echo "screendump build/clipboard.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "^clipboard|^terminal   : (\\$$|copied|pasted)|^settings   : (copy|pasted)" $(OUT)/serial.log || echo "clipboard-test: nothing"
+	@grep -aqE "^terminal   : [$$] echo abecho ab[[:space:]]*$$" $(OUT)/serial.log \
+	    && echo "clipboard-test: Alt+C, Alt+V in the terminal           PASS" \
+	    || echo "clipboard-test: Alt+C, Alt+V in the terminal           FAIL"
+	@grep -aq "^settings   : copy refused" $(OUT)/serial.log \
+	    && grep -aq "^settings   : pasted 6 characters into the passcode field" $(OUT)/serial.log \
+	    && test "$$(grep -ac '^clipboard  : holds' $(OUT)/serial.log)" = 1 \
+	    && echo "clipboard-test: a passcode field pastes, never copies   PASS" \
+	    || echo "clipboard-test: a passcode field pastes, never copies   FAIL"
+	@test -s build/clipboard.ppm && pnmtopng build/clipboard.ppm > build/clipboard.png 2>/dev/null && rm -f build/clipboard.ppm && echo "wrote build/clipboard.png" || true
+
+# Tab completes paths as well as command names: "cat /et", Tab (a folder:
+# "/etc/", no space), "mo", Tab (a file: "/etc/motd "), Return. The line
+# that ran is in the log, and build/complete.png shows the terminal.
+COMPLETE_KEYS := c a t spc slash e t tab m o tab ret
+complete-test: iso
+	@rm -f build/complete.ppm build/complete.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   for key in $(COMPLETE_KEYS); do echo "sendkey $$key"; sleep 0.15; done; sleep 1; \
+	   echo "screendump build/complete.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -a "^terminal   : \\$$" $(OUT)/serial.log || echo "complete-test: the terminal ran nothing"
+	@grep -aqE "^terminal   : [$$] cat /etc/motd[[:space:]]*$$" $(OUT)/serial.log \
+	    && echo "complete-test: Tab completed a folder, then a file      PASS" \
+	    || echo "complete-test: Tab completed a folder, then a file      FAIL"
+	@test -s build/complete.ppm && pnmtopng build/complete.ppm > build/complete.png 2>/dev/null && rm -f build/complete.ppm && echo "wrote build/complete.png" || true
+
+# The wall clock comes from the CMOS RTC: QEMU's set to a fixed date,
+# Pi Day 2027 at 21:26:53 UTC, a Sunday. The kernel reads it once at boot
+# ("rtc : 2027-03-14 21:26:5x UTC"); the menu bar shows "Sun 14 Mar  21:2x"
+# (build/rtc.png). The modes the chip can keep (BCD or binary, 12 or 24
+# hour) are host-tested in theme/src/clock.rs: QEMU only offers one.
+RTC_BASE := 2027-03-14T21:26:53
+rtc-test: iso
+	@rm -f build/rtc.ppm build/rtc.png
+	@( sleep $(SHOT_DELAY); sleep 1; echo "screendump build/rtc.ppm"; sleep 1; echo quit ) \
+	  | timeout --foreground 60 qemu-system-x86_64 $(QEMU_COMMON) -rtc base=$(RTC_BASE) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -a "^rtc " $(OUT)/serial.log || echo "rtc-test: the kernel said nothing about the clock"
+	@grep -aqE "^rtc        : 2027-03-14 21:2[67]:[0-9][0-9] UTC" $(OUT)/serial.log \
+	    && echo "rtc-test: the wall clock is the RTC's fixed date        PASS" \
+	    || echo "rtc-test: the wall clock is the RTC's fixed date        FAIL"
+	@test -s build/rtc.ppm && pnmtopng build/rtc.ppm > build/rtc.png 2>/dev/null && rm -f build/rtc.ppm && echo "wrote build/rtc.png" || true
+
+# A terminal from the dock and one from the desktop menu's New Terminal
+# (a second click on the dock's icon only brings the first forward): the
+# second is shown as "Terminal 2". The menu lists both under Windows, in
+# Alt+Tab's order, the front one marked (build/windowlist.png); Up wraps
+# to the last row, the first terminal, and Return raises it. It exits; the
+# next terminal takes the free number ("Terminal") and the other keeps
+# "Terminal 2" (build/windowlist-after.png).
+WINDOWLIST_MENU := echo "mouse_button 2"; sleep 0.2; echo "mouse_button 0"; sleep 1.5
+windowlist-test: iso
+	@rm -f build/windowlist*.ppm build/windowlist*.png
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 2; \
+	   echo "mouse_move 250 -125"; sleep 0.2; echo "mouse_move 250 -125"; sleep 0.5; \
+	   $(WINDOWLIST_MENU); echo "sendkey down"; sleep 0.3; echo "sendkey ret"; sleep 2; \
+	   $(WINDOWLIST_MENU); echo "screendump build/windowlist.ppm"; sleep 1; \
+	   echo "sendkey up"; sleep 0.3; echo "sendkey ret"; sleep 1.5; \
+	   for key in e x i t ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 1.5; \
+	   $(WINDOWLIST_MENU); echo "sendkey down"; sleep 0.3; echo "sendkey ret"; sleep 2; \
+	   $(WINDOWLIST_MENU); echo "screendump build/windowlist-after.ppm"; sleep 1; \
+	   echo "sendkey esc"; sleep 1; echo quit ) \
+	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -aE "shown as|^menu       : picked|the menu brought|window [0-9]* closed" $(OUT)/serial.log || echo "windowlist-test: nothing"
+	@test "$$(grep -ac 'is shown as "Terminal 2"' $(OUT)/serial.log)" = 1 \
+	    && test "$$(grep -ac 'is shown as "Terminal"' $(OUT)/serial.log)" = 2 \
+	    && echo "windowlist-test: a second terminal is Terminal 2, kept   PASS" \
+	    || echo "windowlist-test: a second terminal is Terminal 2, kept   FAIL"
+	@grep -aqE "^menu       : picked Terminal( - .*)?$$" $(OUT)/serial.log \
+	    && grep -aq "^desktop    : the menu brought window [0-9]* forward" $(OUT)/serial.log \
+	    && grep -aq "^desktop    : window [0-9]* closed" $(OUT)/serial.log \
+	    && echo "windowlist-test: the menu lists windows; Return raises  PASS" \
+	    || echo "windowlist-test: the menu lists windows; Return raises  FAIL"
+	@for s in windowlist windowlist-after; do test -s build/$$s.ppm && pnmtopng build/$$s.ppm > build/$$s.png 2>/dev/null && rm -f build/$$s.ppm && echo "wrote build/$$s.png"; done; true
 
 # A window fading shows no line under its title bar. The frame behind a
 # titled window is the bar and one corner's radius more, reaching under
@@ -823,10 +1036,10 @@ fade-test: iso
 	   echo "sendkey alt-q"; sleep 0.8; \
 	   echo "screendump build/fade.ppm"; sleep 5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),$(FADE_ISO),$(QEMU_COMMON)) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -q "^theme      : read /etc/desktop.conf" build/serial.log || echo "fade-test: the slowed desktop.conf was not read"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -q "^theme      : read /etc/desktop.conf" $(OUT)/serial.log || echo "fade-test: the slowed desktop.conf was not read"
 	@echo "fade-test: steepest step settled $$(scripts/rim.sh build/fade-settled.ppm 120 90), fading $$(scripts/rim.sh build/fade.ppm 120 90) (most $(RIM_MOST))"
-	@grep -aq "desktop    : window .* closed" build/serial.log \
+	@grep -aq "desktop    : window .* closed" $(OUT)/serial.log \
 	    && [ "$$(scripts/rim.sh build/fade.ppm 120 90 | cut -d' ' -f1 | cut -d. -f1)" -le $(RIM_MOST) ] \
 	    && [ "$$(scripts/rim.sh build/fade-settled.ppm 120 90 | cut -d' ' -f1 | cut -d. -f1)" -le $(RIM_MOST) ] \
 	    && echo "fade-test: no rim under the bar of a fading window    PASS" \
@@ -851,16 +1064,16 @@ grow-test: iso
 	   echo "screendump build/grow-before.ppm"; sleep 6; \
 	   echo "screendump build/grow.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^control |^notify " build/serial.log || echo "grow-test: no Control Center"
-	@grep -q "^control    : 0 recent notifications" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^control |^notify " $(OUT)/serial.log || echo "grow-test: no Control Center"
+	@grep -q "^control    : 0 recent notifications" $(OUT)/serial.log \
 	    && echo "grow-test: Control Center opened with none             PASS" \
 	    || echo "grow-test: Control Center opened with none             FAIL"
-	@grep -q "^control    : the card resizes for 2 notification(s)" build/serial.log \
-	    && grep -q "^control    : now " build/serial.log \
+	@grep -q "^control    : the card resizes for 2 notification(s)" $(OUT)/serial.log \
+	    && grep -q "^control    : now " $(OUT)/serial.log \
 	    && echo "grow-test: and grew for the two that came after        PASS" \
 	    || echo "grow-test: and grew for the two that came after        FAIL"
-	@test "$$(grep -c '^control    : told of a new notification' build/serial.log)" = 2 \
+	@test "$$(grep -c '^control    : told of a new notification' $(OUT)/serial.log)" = 2 \
 	    && echo "grow-test: told of each one as it came, not at 20 s    PASS" \
 	    || echo "grow-test: told of each one as it came, not at 20 s    FAIL"
 	@test -s build/grow-before.ppm && pnmtopng build/grow-before.ppm > build/grow-before.png 2>/dev/null && rm -f build/grow-before.ppm || true
@@ -877,11 +1090,11 @@ keys-test: iso
 	   echo "screendump build/keys.ppm"; sleep 1; \
 	   echo "sendkey ret"; sleep 0.8; echo "sendkey esc"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^control " build/serial.log || echo "keys-test: no Control Center"
-	@grep "^control    : keyboard on" build/serial.log | tail -1 | grep -q "24-Hour" \
-	    && grep -q "^control    : 24-Hour turned" build/serial.log \
-	    && grep -q "^control    : closed from the keyboard" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^control " $(OUT)/serial.log || echo "keys-test: no Control Center"
+	@grep "^control    : keyboard on" $(OUT)/serial.log | tail -1 | grep -q "24-Hour" \
+	    && grep -q "^control    : 24-Hour turned" $(OUT)/serial.log \
+	    && grep -q "^control    : closed from the keyboard" $(OUT)/serial.log \
 	    && echo "keys-test: arrows, Return and Escape in Control Center PASS" \
 	    || echo "keys-test: arrows, Return and Escape in Control Center FAIL"
 	@test -s build/keys.ppm && pnmtopng build/keys.ppm > build/keys.png 2>/dev/null && rm -f build/keys.ppm && echo "wrote build/keys.png" || true
@@ -902,11 +1115,11 @@ menu-test: iso
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.2; \
 	   echo "screendump build/menu-after.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^menu |right click|popover closed" build/serial.log || echo "menu-test: no menu"
-	@test "$$(grep -c '^menu       : open' build/serial.log)" = 2 \
-	    && grep -q "^menu       : picked Next Wallpaper" build/serial.log \
-	    && grep -q "^menu       : closed" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^menu |right click|popover closed" $(OUT)/serial.log || echo "menu-test: no menu"
+	@test "$$(grep -c '^menu       : open' $(OUT)/serial.log)" = 2 \
+	    && grep -q "^menu       : picked Next Wallpaper" $(OUT)/serial.log \
+	    && grep -q "^menu       : closed" $(OUT)/serial.log \
 	    && echo "menu-test: right-click menu picked, then closed      PASS" \
 	    || echo "menu-test: right-click menu picked, then closed      FAIL"
 	@test -s build/menu.ppm && pnmtopng build/menu.ppm > build/menu.png 2>/dev/null && rm -f build/menu.ppm && echo "wrote build/menu.png" || true
@@ -914,7 +1127,7 @@ menu-test: iso
 
 # Frame timing: drag a terminal around for a few seconds with glass
 # Regular, then Clear, then Off (Control Center's Glass tile from the
-# keyboard). build/serial.log has a "paint" line every two seconds of
+# keyboard). $(OUT)/serial.log has a "paint" line every two seconds of
 # drawing; the "Glass turned" lines mark where each run starts.
 DRAG_LOOP = for i in $$(seq 30); do echo "mouse_move 12 6"; sleep 0.04; done; \
 	   for i in $$(seq 30); do echo "mouse_move -12 -6"; sleep 0.04; done
@@ -931,8 +1144,8 @@ perf-test: iso
 	     for step in 1 2 3 4; do echo "mouse_move -170 22"; sleep 0.2; done; \
 	   done; echo quit ) \
 	  | timeout --foreground 150 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^paint |Glass turned" build/serial.log || echo "perf-test: no frames"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^paint |Glass turned" $(OUT)/serial.log || echo "perf-test: no frames"
 
 # Settings, then a terminal that types "quit Settings": the terminal holds
 # no shell endpoint, and the window server's refuses the call, so Settings
@@ -947,11 +1160,11 @@ shell-test: iso
 	   for key in q u i t spc shift-s e t t i n g s ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 1.5; \
 	   echo "screendump build/shell.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "started|refused call|quit asked|\\$$ quit|window .* closed" build/serial.log || echo "shell-test: nothing"
-	@grep -q "refused call 77 from task" build/serial.log \
-	    && ! grep -q "quit asked" build/serial.log \
-	    && ! grep -q "^settings   : closed" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "started|refused call|quit asked|\\$$ quit|window .* closed" $(OUT)/serial.log || echo "shell-test: nothing"
+	@grep -q "refused call 77 from task" $(OUT)/serial.log \
+	    && ! grep -q "quit asked" $(OUT)/serial.log \
+	    && ! grep -q "^settings   : closed" $(OUT)/serial.log \
 	    && echo "shell-test: the terminal could not quit Settings  PASS" \
 	    || echo "shell-test: the terminal could not quit Settings  FAIL"
 	@test -s build/shell.ppm && pnmtopng build/shell.ppm > build/shell.png 2>/dev/null && rm -f build/shell.ppm && echo "wrote build/shell.png" || true
@@ -967,13 +1180,13 @@ seal-test: iso
 	   echo "sendkey alt-l"; sleep 1.5; \
 	   echo "sendkey ret"; sleep 1.2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "seal|^lock " build/serial.log | grep -v "^seal  *:" || echo "seal-test: nothing"
-	@grep -q "^terminal   : seal: refused (Empty)" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "seal|^lock " $(OUT)/serial.log | grep -v "^seal  *:" || echo "seal-test: nothing"
+	@grep -q "^terminal   : seal: refused (Empty)" $(OUT)/serial.log \
 	    && echo "seal-test: the terminal holds no sealer and is refused PASS" \
 	    || echo "seal-test: the terminal holds no sealer and is refused FAIL"
-	@grep -q "^lock       : sealed and opened 23 bytes (51 sealed)" build/serial.log \
-	    && ! grep -q "^lock       : sealing:" build/serial.log \
+	@grep -q "^lock       : sealed and opened 23 bytes (51 sealed)" $(OUT)/serial.log \
+	    && ! grep -q "^lock       : sealing:" $(OUT)/serial.log \
 	    && echo "seal-test: the lock screen sealed and opened its own  PASS" \
 	    || echo "seal-test: the lock screen sealed and opened its own  FAIL"
 
@@ -990,10 +1203,10 @@ show-desktop-test: iso
 	   echo "screendump build/show-desktop.ppm"; sleep 1; \
 	   echo "sendkey alt-d"; sleep 1.2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "ShowDesktop|desktop    : .*(minimized|showing|back from)" build/serial.log || echo "show-desktop-test: nothing"
-	@grep -q "showing the desktop, 2 window" build/serial.log \
-	    && grep -q "2 window(s) back from the desktop" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "ShowDesktop|desktop    : .*(minimized|showing|back from)" $(OUT)/serial.log || echo "show-desktop-test: nothing"
+	@grep -q "showing the desktop, 2 window" $(OUT)/serial.log \
+	    && grep -q "2 window(s) back from the desktop" $(OUT)/serial.log \
 	    && echo "show-desktop-test: Alt+D put both away and back  PASS" \
 	    || echo "show-desktop-test: Alt+D put both away and back  FAIL"
 	@test -s build/show-desktop.ppm && pnmtopng build/show-desktop.ppm > build/show-desktop.png 2>/dev/null && rm -f build/show-desktop.ppm && echo "wrote build/show-desktop.png" || true
@@ -1009,11 +1222,11 @@ tile-test: iso
 	   echo "screendump build/tile.ppm"; sleep 1; \
 	   for key in alt-right alt-up alt-down; do echo "sendkey $$key"; sleep 1.2; done; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "shortcut|snapped|zoomed|is now" build/serial.log || echo "tile-test: nothing"
-	@grep -q "snapped Left" build/serial.log && grep -q "snapped Right" build/serial.log \
-	    && grep -q "snapped Fill" build/serial.log \
-	    && test "$$(grep 'is now' build/serial.log | tail -1 | grep -o '[0-9]*x[0-9]*')" = "600x340" \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "shortcut|snapped|zoomed|is now" $(OUT)/serial.log || echo "tile-test: nothing"
+	@grep -q "snapped Left" $(OUT)/serial.log && grep -q "snapped Right" $(OUT)/serial.log \
+	    && grep -q "snapped Fill" $(OUT)/serial.log \
+	    && test "$$(grep 'is now' $(OUT)/serial.log | tail -1 | grep -o '[0-9]*x[0-9]*')" = "600x340" \
 	    && echo "tile-test: Alt+arrows snapped, Alt+Down put it back PASS" \
 	    || echo "tile-test: Alt+arrows snapped, Alt+Down put it back FAIL"
 	@test -s build/tile.ppm && pnmtopng build/tile.ppm > build/tile.png 2>/dev/null && rm -f build/tile.ppm && echo "wrote build/tile.png" || true
@@ -1032,10 +1245,10 @@ double-click-test: iso
 	   echo "mouse_button 1"; sleep 0.05; echo "mouse_button 0"; sleep 1.5; \
 	   echo "screendump build/double-click.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "on a title bar|double click|zoomed" build/serial.log || echo "double-click-test: nothing"
-	@test "$$(grep -c 'double click on a title bar' build/serial.log)" -eq 1 \
-	    && test "$$(grep -c 'desktop    : window .* zoomed' build/serial.log)" -eq 1 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "on a title bar|double click|zoomed" $(OUT)/serial.log || echo "double-click-test: nothing"
+	@test "$$(grep -c 'double click on a title bar' $(OUT)/serial.log)" -eq 1 \
+	    && test "$$(grep -c 'desktop    : window .* zoomed' $(OUT)/serial.log)" -eq 1 \
 	    && echo "double-click-test: only the quick pair zoomed     PASS" \
 	    || echo "double-click-test: only the quick pair zoomed     FAIL"
 	@test -s build/double-click.ppm && pnmtopng build/double-click.ppm > build/double-click.png 2>/dev/null && rm -f build/double-click.ppm && echo "wrote build/double-click.png" || true
@@ -1050,10 +1263,10 @@ title-test: iso
 	   for key in c d spc slash e t c ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 1.5; \
 	   echo "screendump build/title.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "now says|^terminal   : \\$$ cd" build/serial.log || echo "title-test: nothing"
-	@grep -q "now says Terminal - /[[:space:]]*$$" build/serial.log \
-	    && grep -q "now says Terminal - /etc" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "now says|^terminal   : \\$$ cd" $(OUT)/serial.log || echo "title-test: nothing"
+	@grep -q "now says Terminal - /[[:space:]]*$$" $(OUT)/serial.log \
+	    && grep -q "now says Terminal - /etc" $(OUT)/serial.log \
 	    && echo "title-test: the title bar follows the terminal's folder PASS" \
 	    || echo "title-test: the title bar follows the terminal's folder FAIL"
 	@test -s build/title.ppm && pnmtopng build/title.ppm > build/title.png 2>/dev/null && rm -f build/title.ppm && echo "wrote build/title.png" || true
@@ -1074,10 +1287,10 @@ dock-windows-test: iso
 	   echo "mouse_move 0 -149"; sleep 0.5; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^menu |now says|brought window" build/serial.log || echo "dock-windows-test: nothing"
-	@grep -q "^menu       : picked /etc" build/serial.log \
-	    && grep -q "brought window .* forward" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^menu |now says|brought window" $(OUT)/serial.log || echo "dock-windows-test: nothing"
+	@grep -q "^menu       : picked /etc" $(OUT)/serial.log \
+	    && grep -q "brought window .* forward" $(OUT)/serial.log \
 	    && echo "dock-windows-test: the dock menu listed and raised a window PASS" \
 	    || echo "dock-windows-test: the dock menu listed and raised a window FAIL"
 	@test -s build/dock-windows.ppm && pnmtopng build/dock-windows.ppm > build/dock-windows.png 2>/dev/null && rm -f build/dock-windows.ppm && echo "wrote build/dock-windows.png" || true
@@ -1098,10 +1311,10 @@ dock-menu-test: iso
 	   echo "mouse_move 0 -53"; sleep 0.5; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^menu |in the dock|quit asked|window .* closed|started Terminal" build/serial.log || echo "dock-menu-test: nothing"
-	@grep -q "^menu       : picked Quit Terminal" build/serial.log \
-	    && grep -q "quit asked 2 window" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^menu |in the dock|quit asked|window .* closed|started Terminal" $(OUT)/serial.log || echo "dock-menu-test: nothing"
+	@grep -q "^menu       : picked Quit Terminal" $(OUT)/serial.log \
+	    && grep -q "quit asked 2 window" $(OUT)/serial.log \
 	    && echo "dock-menu-test: Quit from the dock closed every terminal PASS" \
 	    || echo "dock-menu-test: Quit from the dock closed every terminal FAIL"
 	@test -s build/dock-menu.ppm && pnmtopng build/dock-menu.ppm > build/dock-menu.png 2>/dev/null && rm -f build/dock-menu.ppm && echo "wrote build/dock-menu.png" || true
@@ -1123,12 +1336,12 @@ resize-test: iso
 	   echo "mouse_button 0"; sleep 1; \
 	   echo "screendump build/resize.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "is now|^terminal   : resized" build/serial.log | tail -3 || true
-	@grep -q "is now 800x440" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "is now|^terminal   : resized" $(OUT)/serial.log | tail -3 || true
+	@grep -q "is now 800x440" $(OUT)/serial.log \
 	    && echo "resize-test: dragged the corner to 800x440            PASS" \
 	    || echo "resize-test: dragged the corner to 800x440            FAIL"
-	@grep -q "is now 860x480" build/serial.log \
+	@grep -q "is now 860x480" $(OUT)/serial.log \
 	    && echo "resize-test: dragged the top left to 860x480          PASS" \
 	    || echo "resize-test: dragged the top left to 860x480          FAIL"
 	@test -s build/resize.ppm && pnmtopng build/resize.ppm > build/resize.png 2>/dev/null && rm -f build/resize.ppm && echo "wrote build/resize.png" || true
@@ -1147,13 +1360,47 @@ shortcut-test: iso
 	   echo "sendkey alt-q"; sleep 1.5; echo "sendkey alt-tab"; sleep 1.5; \
 	   echo "screendump build/shortcut.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|dock|desktop|settings) " build/serial.log | grep -v "PASS\|pointer moved" || echo "shortcut-test: nothing from the desktop"
-	@grep -q "minimized" build/serial.log && grep -q "started Settings" build/serial.log \
-	    && grep -q "^settings   : closed" build/serial.log && grep -q "restored" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|dock|desktop|settings) " $(OUT)/serial.log | grep -v "PASS\|pointer moved" || echo "shortcut-test: nothing from the desktop"
+	@grep -q "minimized" $(OUT)/serial.log && grep -q "started Settings" $(OUT)/serial.log \
+	    && grep -q "^settings   : closed" $(OUT)/serial.log && grep -q "restored" $(OUT)/serial.log \
 	    && echo "shortcut-test: switch, minimize, settings, close        PASS" \
 	    || echo "shortcut-test: switch, minimize, settings, close        FAIL"
 	@test -s build/shortcut.ppm && pnmtopng build/shortcut.ppm > build/shortcut.png 2>/dev/null && rm -f build/shortcut.ppm && echo "wrote build/shortcut.png" || true
+
+# The boot's clock-against-PIT self-check under host load: RUNS boots
+# (20) with every CPU the container sees kept busy, and how many pass.
+# A measurement, not one of the suite's tests: it loads the machine.
+RUNS ?= 20
+clock-load-test: iso
+	@QEMU_FLAGS="$(QEMU_FLAGS)" RUNS=$(RUNS) OUT=$(OUT)/clock-load bash scripts/clock-load.sh
+
+# Memory comes back: a terminal from the dock, `exit`, CHURN_ROUNDS times,
+# and the free frames the kernel counts as each window opens (by then the
+# last terminal's task has been reaped). The first half warms up: the heap
+# grows, and under GPU=virtio the surface pool grows by a surface or three
+# (a new window can open before the painter has had the driver forget the
+# last one's). Over the second half the count must stay within
+# FRAMES_SLACK: a leak of one frame a round fails it over fifteen rounds.
+CHURN_ROUNDS ?= 30
+FRAMES_SLACK ?= 8
+FRAMES_HALF = $(shell echo $$(( $(CHURN_ROUNDS) / 2 )))
+frames-test: iso
+	@( sleep $(SHOT_DELAY); \
+	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
+	   for round in $$(seq $(CHURN_ROUNDS)); do \
+	       echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 1.2; \
+	       for key in e x i t ret; do echo "sendkey $$key"; sleep 0.1; done; sleep 0.8; \
+	   done; echo quit ) \
+	  | timeout --foreground 240 qemu-system-x86_64 $(QEMU_COMMON) \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -ao "^frames     : [0-9]* free as window" $(OUT)/serial.log | awk '{print $$3}' > $(OUT)/frames-free.txt
+	@n=$$(wc -l < $(OUT)/frames-free.txt); \
+	 first=$$(sed -n 1p $(OUT)/frames-free.txt); half=$$(sed -n $(FRAMES_HALF)p $(OUT)/frames-free.txt); last=$$(tail -1 $(OUT)/frames-free.txt); \
+	 echo "frames-test: $$n windows; free frames at the 1st $$first, the $(FRAMES_HALF)th $$half, the last $$last"; \
+	 test "$$n" -ge $(CHURN_ROUNDS) && test -n "$$half" && test $$(( half - last )) -le $(FRAMES_SLACK) \
+	    && echo "frames-test: free frames come back after every window  PASS" \
+	    || echo "frames-test: free frames come back after every window  FAIL"
 
 # Open a terminal from the dock and type exit in it, twenty times: more
 # windows than there are surfaces, so it passes only if a closed window's
@@ -1167,9 +1414,9 @@ churn-test: iso
 	   done; \
 	   echo "screendump build/churn.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 150 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@echo "churn-test: $$(grep -c 'dock       : started Terminal' build/serial.log) started, $$(grep -c 'desktop    : window .* closed' build/serial.log) closed"
-	@test "$$(grep -c 'desktop    : window .* closed' build/serial.log)" = 20 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@echo "churn-test: $$(grep -c 'dock       : started Terminal' $(OUT)/serial.log) started, $$(grep -c 'desktop    : window .* closed' $(OUT)/serial.log) closed"
+	@test "$$(grep -c 'desktop    : window .* closed' $(OUT)/serial.log)" = 20 \
 	    && echo "churn-test: twenty windows opened and closed           PASS" \
 	    || echo "churn-test: twenty windows opened and closed           FAIL"
 	@test -s build/churn.ppm && pnmtopng build/churn.ppm > build/churn.png 2>/dev/null && rm -f build/churn.ppm && echo "wrote build/churn.png" || true
@@ -1193,13 +1440,13 @@ surfaces-test: iso
 	   echo "mouse_button 2"; sleep 0.2; echo "mouse_button 0"; sleep 1.5; \
 	   echo "sendkey up"; sleep 0.2; echo "sendkey ret"; sleep 4; echo quit ) \
 	  | timeout --foreground 180 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@echo "surfaces-test: at most $$(grep -ao 'opened, [0-9]* open' build/serial.log | awk '{print $$2}' | sort -n | tail -1) windows open; $$(grep -ao 'quit asked [0-9]* window' build/serial.log)"
-	@! grep -aq "would not take the surface\|no window" build/serial.log \
-	    && grep -aq "quit asked 20 window" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@echo "surfaces-test: at most $$(grep -ao 'opened, [0-9]* open' $(OUT)/serial.log | awk '{print $$2}' | sort -n | tail -1) windows open; $$(grep -ao 'quit asked [0-9]* window' $(OUT)/serial.log)"
+	@! grep -aq "would not take the surface\|no window" $(OUT)/serial.log \
+	    && grep -aq "quit asked 20 window" $(OUT)/serial.log \
 	    && echo "surfaces-test: twenty terminals open at once             PASS" \
 	    || echo "surfaces-test: twenty terminals open at once             FAIL"
-	@test "$$(sed -n '/quit asked 20 window/,$$p' build/serial.log | grep -ac 'desktop    : window .* closed')" -ge 20 \
+	@test "$$(sed -n '/quit asked 20 window/,$$p' $(OUT)/serial.log | grep -ac 'desktop    : window .* closed')" -ge 20 \
 	    && echo "surfaces-test: Quit closed all twenty                    PASS" \
 	    || echo "surfaces-test: Quit closed all twenty                    FAIL"
 	@test -s build/surfaces.ppm && pnmtopng build/surfaces.ppm > build/surfaces.png 2>/dev/null && rm -f build/surfaces.ppm && echo "wrote build/surfaces.png" || true
@@ -1229,27 +1476,27 @@ usb-test: iso
 	   echo "key e c h o spc u s b ret"; echo "wait 1"; \
 	   echo "shot build/usb.ppm"; echo "wait 1" ) | $(qmp) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) $(usb_flags) \
-	      -serial file:build/serial.log -qmp stdio > /dev/null 2>&1 || true
-	@grep -aE "^(usb|xhci) " build/serial.log || echo "usb-test: nothing from USB"
-	@grep -aq "^xhci       : controller up: reset, rings set, a no-op command answered" build/serial.log \
+	      -serial file:$(OUT)/serial.log -qmp stdio > /dev/null 2>&1 || true
+	@grep -aE "^(usb|xhci) " $(OUT)/serial.log || echo "usb-test: nothing from USB"
+	@grep -aq "^xhci       : controller up: reset, rings set, a no-op command answered" $(OUT)/serial.log \
 	    && echo "usb-test: the controller is up and takes commands     PASS" \
 	    || echo "usb-test: the controller is up and takes commands     FAIL"
-	@grep -aqE "^xhci       : port [0-9]+: .*, a keyboard: " build/serial.log \
+	@grep -aqE "^xhci       : port [0-9]+: .*, a keyboard: " $(OUT)/serial.log \
 	    && echo "usb-test: the keyboard is addressed and configured    PASS" \
 	    || echo "usb-test: the keyboard is addressed and configured    FAIL"
-	@grep -aqE "^xhci       : port [0-9]+: .*, a HID device: " build/serial.log \
+	@grep -aqE "^xhci       : port [0-9]+: .*, a HID device: " $(OUT)/serial.log \
 	    && echo "usb-test: the tablet is addressed and configured      PASS" \
 	    || echo "usb-test: the tablet is addressed and configured      FAIL"
-	@grep -aqE "^xhci       : slot [0-9]+: the first report, 8 bytes" build/serial.log \
-	    && grep -aq '^input      : line "Hi there"' build/serial.log \
+	@grep -aqE "^xhci       : slot [0-9]+: the first report, 8 bytes" $(OUT)/serial.log \
+	    && grep -aq '^input      : line "Hi there"' $(OUT)/serial.log \
 	    && echo "usb-test: typing on the USB keyboard reaches the desk PASS" \
 	    || echo "usb-test: typing on the USB keyboard reaches the desk FAIL"
-	@grep -aqE "^xhci       : slot [0-9]+: reading a tablet's reports" build/serial.log \
-	    && grep -aq "^input      : click at (180, 20) on a window" build/serial.log \
+	@grep -aqE "^xhci       : slot [0-9]+: reading a tablet's reports" $(OUT)/serial.log \
+	    && grep -aq "^input      : click at (180, 20) on a window" $(OUT)/serial.log \
 	    && echo "usb-test: the tablet clicks where it was put         PASS" \
 	    || echo "usb-test: the tablet clicks where it was put         FAIL"
-	@grep -aq "^panel      : started a terminal" build/serial.log \
-	    && grep -aq '^terminal   : \$$ echo usb' build/serial.log \
+	@grep -aq "^panel      : started a terminal" $(OUT)/serial.log \
+	    && grep -aq '^terminal   : \$$ echo usb' $(OUT)/serial.log \
 	    && echo "usb-test: ...opening a terminal that takes a command PASS" \
 	    || echo "usb-test: ...opening a terminal that takes a command FAIL"
 	@test -s build/usb.ppm && pnmtopng build/usb.ppm > build/usb.png 2>/dev/null && rm -f build/usb.ppm && echo "wrote build/usb.png" || true
@@ -1272,9 +1519,9 @@ settings-test: iso
 	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 2; \
 	   echo "screendump build/settings.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|dock|desktop|settings|theme) " build/serial.log | grep -v PASS || echo "settings-test: nothing from the desktop"
-	@test "$$(grep -c '^theme      : changed' build/serial.log)" = 3 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|dock|desktop|settings|theme) " $(OUT)/serial.log | grep -v PASS || echo "settings-test: nothing from the desktop"
+	@test "$$(grep -c '^theme      : changed' $(OUT)/serial.log)" = 3 \
 	    && echo "settings-test: the look changed three times           PASS" \
 	    || echo "settings-test: the look changed three times           FAIL"
 	@test -s build/settings.ppm && pnmtopng build/settings.ppm > build/settings.png 2>/dev/null && rm -f build/settings.ppm && echo "wrote build/settings.png" || true
@@ -1298,10 +1545,10 @@ minimize-test: iso
 	   echo "mouse_move -412 -250"; sleep 0.5; \
 	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 1.5; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|dock|desktop) " build/serial.log | grep -v PASS || echo "minimize-test: nothing from the desktop"
-	@grep -q "minimized" build/serial.log && grep -q "restored" build/serial.log && grep -q "zoomed" build/serial.log \
-	    && grep -q "is now 1264x640" build/serial.log && grep -q "is now 600x340" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|dock|desktop) " $(OUT)/serial.log | grep -v PASS || echo "minimize-test: nothing from the desktop"
+	@grep -q "minimized" $(OUT)/serial.log && grep -q "restored" $(OUT)/serial.log && grep -q "zoomed" $(OUT)/serial.log \
+	    && grep -q "is now 1264x640" $(OUT)/serial.log && grep -q "is now 600x340" $(OUT)/serial.log \
 	    && echo "minimize-test: minimized, restored and zoomed          PASS" \
 	    || echo "minimize-test: minimized, restored and zoomed          FAIL"
 	@test -s build/minimize.ppm && pnmtopng build/minimize.ppm > build/minimize.png 2>/dev/null && rm -f build/minimize.ppm && echo "wrote build/minimize.png" || true
@@ -1317,9 +1564,9 @@ dock-test: iso
 	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 0.3; \
 	   echo "screendump build/dock.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|dock|terminal|desktop) " build/serial.log | grep -v PASS || echo "dock-test: nothing from the desktop"
-	@grep -q "dock       : started Terminal" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|dock|terminal|desktop) " $(OUT)/serial.log | grep -v PASS || echo "dock-test: nothing from the desktop"
+	@grep -q "dock       : started Terminal" $(OUT)/serial.log \
 	    && echo "dock-test: the dock started a terminal                    PASS" \
 	    || echo "dock-test: the dock started a terminal                    FAIL"
 	@test -s build/dock.ppm && pnmtopng build/dock.ppm > build/dock.png 2>/dev/null && rm -f build/dock.ppm && echo "wrote build/dock.png" || true
@@ -1334,12 +1581,12 @@ magnify-test: iso
 	   echo "screendump build/magnify.ppm"; sleep 1; \
 	   echo "mouse_button 1"; sleep 0.3; echo "mouse_button 0"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^dock " build/serial.log | grep -v PASS || echo "magnify-test: nothing from the dock"
-	@grep -q "dock       : Terminal grows to 67 px" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^dock " $(OUT)/serial.log | grep -v PASS || echo "magnify-test: nothing from the dock"
+	@grep -q "dock       : Terminal grows to 67 px" $(OUT)/serial.log \
 	    && echo "magnify-test: the icon under the pointer grows            PASS" \
 	    || echo "magnify-test: the icon under the pointer grows            FAIL"
-	@grep -q "dock       : started Terminal" build/serial.log \
+	@grep -q "dock       : started Terminal" $(OUT)/serial.log \
 	    && echo "magnify-test: and a click on it still starts it           PASS" \
 	    || echo "magnify-test: and a click on it still starts it           FAIL"
 	@test -s build/magnify.ppm && pnmtopng build/magnify.ppm > build/magnify.png 2>/dev/null && rm -f build/magnify.ppm && echo "wrote build/magnify.png" || true
@@ -1356,12 +1603,12 @@ magnify-setting-test: iso
 	   echo "mouse_move -27 250"; sleep 1.2; \
 	   echo "screendump build/magnify-large.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(dock|theme) " build/serial.log | grep -v PASS || echo "magnify-setting-test: nothing from the desktop"
-	@grep -q "^theme      : changed" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(dock|theme) " $(OUT)/serial.log | grep -v PASS || echo "magnify-setting-test: nothing from the desktop"
+	@grep -q "^theme      : changed" $(OUT)/serial.log \
 	    && echo "magnify-setting-test: Settings changed the look         PASS" \
 	    || echo "magnify-setting-test: Settings changed the look         FAIL"
-	@grep -q "dock       : Terminal grows to 81 px" build/serial.log \
+	@grep -q "dock       : Terminal grows to 81 px" $(OUT)/serial.log \
 	    && echo "magnify-setting-test: and the dock now grows to 170%     PASS" \
 	    || echo "magnify-setting-test: and the dock now grows to 170%     FAIL"
 	@test -s build/magnify-large.ppm && pnmtopng build/magnify-large.ppm > build/magnify-large.png 2>/dev/null && rm -f build/magnify-large.ppm && echo "wrote build/magnify-large.png" || true
@@ -1382,18 +1629,18 @@ store-test: iso
 	@( sleep $(SHOT_DELAY); sleep 1; \
 	   echo "screendump build/store.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) $(call store_flags,$(STORE_TEST_IMG)) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -hE "^(store|theme) " build/store-first.log build/serial.log | grep -v PASS || echo "store-test: nothing from the store"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -hE "^(store|theme) " build/store-first.log $(OUT)/serial.log | grep -v PASS || echo "store-test: nothing from the store"
 	@grep -q "^store      : the disk keeps no theme yet" build/store-first.log \
 	    && echo "store-test: a fresh disk keeps no theme                PASS" \
 	    || echo "store-test: a fresh disk keeps no theme                FAIL"
 	@grep -q "^store      : kept the theme on the disk" build/store-first.log \
 	    && echo "store-test: picking Light keeps it on the disk         PASS" \
 	    || echo "store-test: picking Light keeps it on the disk         FAIL"
-	@grep -q "^store      : read the theme kept on the disk (light)" build/serial.log \
+	@grep -q "^store      : read the theme kept on the disk (light)" $(OUT)/serial.log \
 	    && echo "store-test: and the next boot comes up light           PASS" \
 	    || echo "store-test: and the next boot comes up light           FAIL"
-	@grep -q "the disk's driver holds its device, its memory, and nothing else[[:space:]]*PASS" build/serial.log \
+	@grep -q "the disk's driver holds its device, its memory, and nothing else[[:space:]]*PASS" $(OUT)/serial.log \
 	    && echo "store-test: the driver holds only its device           PASS" \
 	    || echo "store-test: the driver holds only its device           FAIL"
 	@test -s build/store.ppm && pnmtopng build/store.ppm > build/store.png 2>/dev/null && rm -f build/store.ppm && echo "wrote build/store.png" || true
@@ -1448,34 +1695,34 @@ vault-test: vault-iso
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 3; \
 	   echo "screendump build/vault.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),$(VAULT_ISO),$(QEMU_COMMON)) \
-	      $(call store_flags,$(VAULT_TEST_IMG)) -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
+	      $(call store_flags,$(VAULT_TEST_IMG)) -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
 	@( sleep $(SHOT_DELAY); sleep 1; \
 	   for key in $(VAULT_TEST_KEYS); do echo "sendkey $$key"; sleep 0.15; done; sleep 3; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),$(VAULT_ISO),$(QEMU_COMMON)) \
 	      $(call store_flags,build/vault-bad.img) -serial file:build/vault-bad.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -ahE "^(vault|files|lock) " build/serial.log | grep -v PASS || echo "vault-test: nothing from the vault"
-	@! grep -aq "Loading module .boot():/boot/files/root.tar" build/serial.log \
+	@grep -ahE "^(vault|files|lock) " $(OUT)/serial.log | grep -v PASS || echo "vault-test: nothing from the vault"
+	@! grep -aq "Loading module .boot():/boot/files/root.tar" $(OUT)/serial.log \
 	    && echo "vault-test: the boot medium carries no files          PASS" \
 	    || echo "vault-test: the boot medium carries no files          FAIL"
-	@grep -aq "^vault      : the root directory is sealed on the disk" build/serial.log \
-	    && grep -aq "^files      : sealed on the disk until the passcode is given" build/serial.log \
-	    && grep -aq "^lock " build/serial.log \
+	@grep -aq "^vault      : the root directory is sealed on the disk" $(OUT)/serial.log \
+	    && grep -aq "^files      : sealed on the disk until the passcode is given" $(OUT)/serial.log \
+	    && grep -aq "^lock " $(OUT)/serial.log \
 	    && echo "vault-test: sealed at boot, lock screen up, no files  PASS" \
 	    || echo "vault-test: sealed at boot, lock screen up, no files  FAIL"
-	@awk '/^desktop    : a wrong passcode/ {wrong = 1} /^vault      : opened/ {exit !wrong} END {if (!wrong) exit 1}' build/serial.log \
+	@awk '/^desktop    : a wrong passcode/ {wrong = 1} /^vault      : opened/ {exit !wrong} END {if (!wrong) exit 1}' $(OUT)/serial.log \
 	    && echo "vault-test: a wrong passcode is refused first         PASS" \
 	    || echo "vault-test: a wrong passcode is refused first         FAIL"
-	@grep -aq "^vault      : opened" build/serial.log \
-	    && grep -aq "give the launcher the terminal's files[[:space:]]*PASS" build/serial.log \
-	    && grep -aq "^terminal   : [0-9]* files and directories" build/serial.log \
+	@grep -aq "^vault      : opened" $(OUT)/serial.log \
+	    && grep -aq "give the launcher the terminal's files[[:space:]]*PASS" $(OUT)/serial.log \
+	    && grep -aq "^terminal   : [0-9]* files and directories" $(OUT)/serial.log \
 	    && echo "vault-test: the right one opens it; files reach apps  PASS" \
 	    || echo "vault-test: the right one opens it; files reach apps  FAIL"
 	@grep -aq "^desktop    : a wrong passcode" build/vault-bad.log \
 	    && ! grep -aq "^vault      : opened" build/vault-bad.log \
 	    && echo "vault-test: one byte changed on disk: nothing opens   PASS" \
 	    || echo "vault-test: one byte changed on disk: nothing opens   FAIL"
-	@test $$(grep -a "^vault " build/serial.log | grep -ac "PASS") -eq 4 \
-	    && ! grep -a "^vault " build/serial.log | grep -aq "FAIL" \
+	@test $$(grep -a "^vault " $(OUT)/serial.log | grep -ac "PASS") -eq 4 \
+	    && ! grep -a "^vault " $(OUT)/serial.log | grep -aq "FAIL" \
 	    && echo "vault-test: the kernel's four vault checks pass       PASS" \
 	    || echo "vault-test: the kernel's four vault checks pass       FAIL"
 	@for shot in vault-locked vault; do \
@@ -1509,17 +1756,17 @@ rekey-test: vault-iso
 	   echo "mouse_move -28 179"; sleep 0.2; echo "mouse_move 0 179"; sleep 0.5; \
 	   echo "mouse_button 1"; sleep 0.2; echo "mouse_button 0"; sleep 3; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),$(VAULT_ISO),$(QEMU_COMMON)) \
-	      $(call store_flags,$(REKEY_IMG)) -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -ahE "^(vault|settings|desktop) " build/rekey-first.log build/serial.log | grep -v PASS || echo "rekey-test: nothing"
+	      $(call store_flags,$(REKEY_IMG)) -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -ahE "^(vault|settings|desktop) " build/rekey-first.log $(OUT)/serial.log | grep -v PASS || echo "rekey-test: nothing"
 	@grep -aq "^vault      : sealed again under the new passcode" build/rekey-first.log \
 	    && grep -aq "^settings   : the passcode changed" build/rekey-first.log \
 	    && echo "rekey-test: Settings changed it, the old one first    PASS" \
 	    || echo "rekey-test: Settings changed it, the old one first    FAIL"
-	@awk '/^desktop    : a wrong passcode/ {wrong = 1} /^vault      : opened/ {exit !wrong} END {if (!wrong) exit 1}' build/serial.log \
+	@awk '/^desktop    : a wrong passcode/ {wrong = 1} /^vault      : opened/ {exit !wrong} END {if (!wrong) exit 1}' $(OUT)/serial.log \
 	    && echo "rekey-test: next boot, the old passcode is refused    PASS" \
 	    || echo "rekey-test: next boot, the old passcode is refused    FAIL"
-	@grep -aq "^vault      : opened" build/serial.log \
-	    && grep -aq "^terminal   : [0-9]* files and directories" build/serial.log \
+	@grep -aq "^vault      : opened" $(OUT)/serial.log \
+	    && grep -aq "^terminal   : [0-9]* files and directories" $(OUT)/serial.log \
 	    && echo "rekey-test: and the new one opens the files           PASS" \
 	    || echo "rekey-test: and the new one opens the files           FAIL"
 	@for shot in rekey-settings rekey; do \
@@ -1563,23 +1810,23 @@ passcode-test: iso
 	   for key in 2 4 6 8 ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 0.8; \
 	   echo "screendump build/passcode.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(subst $(ISO),$(PASS_ISO),$(QEMU_COMMON)) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^lock |passcode" build/serial.log || echo "passcode-test: no lock screen"
-	@grep -q "^theme      : read /etc/desktop.conf, with a lock screen passcode" build/serial.log \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^lock |passcode" $(OUT)/serial.log || echo "passcode-test: no lock screen"
+	@grep -q "^theme      : read /etc/desktop.conf, with a lock screen passcode" $(OUT)/serial.log \
 	    && echo "passcode-test: the passcode is read                     PASS" \
 	    || echo "passcode-test: the passcode is read                     FAIL"
 	@if [ "$(PASSCODE_FORM)" = plain ]; then want='in the clear'; else want=hashed; fi; \
 	    ! grep -q '^passcode = 2468' build/pass_root/etc/desktop.conf || [ "$(PASSCODE_FORM)" = plain ] \
-	    && grep -q "with a lock screen passcode ($$want" build/serial.log \
+	    && grep -q "with a lock screen passcode ($$want" $(OUT)/serial.log \
 	    && printf 'passcode-test: %-41sPASS\n' "read $$want, kept as a hash" \
 	    || printf 'passcode-test: %-41sFAIL\n' "read $$want, kept as a hash"
-	@test "$$(grep -c '^lock       : wrong passcode' build/serial.log)" = 4 \
+	@test "$$(grep -c '^lock       : wrong passcode' $(OUT)/serial.log)" = 4 \
 	    && echo "passcode-test: four wrong codes are refused             PASS" \
 	    || echo "passcode-test: four wrong codes are refused             FAIL"
-	@test "$$(grep -c '^lock       : unlocked' build/serial.log)" = 1 \
+	@test "$$(grep -c '^lock       : unlocked' $(OUT)/serial.log)" = 1 \
 	    && echo "passcode-test: the right one unlocks, once              PASS" \
 	    || echo "passcode-test: the right one unlocks, once              FAIL"
-	@grep -q "^lock       : too many tries" build/serial.log \
+	@grep -q "^lock       : too many tries" $(OUT)/serial.log \
 	    && echo "passcode-test: after three wrong, even it must wait     PASS" \
 	    || echo "passcode-test: after three wrong, even it must wait     FAIL"
 	@test -s build/passcode-dots.ppm && pnmtopng build/passcode-dots.ppm > build/passcode-dots.png 2>/dev/null && rm -f build/passcode-dots.ppm || true
@@ -1601,9 +1848,9 @@ close-test: iso
 	   for key in e x i t ret; do echo "sendkey $$key"; sleep 0.15; done; sleep 1.5; \
 	   echo "screendump build/close.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^(input|panel|terminal|desktop) " build/serial.log || echo "close-test: nothing from the desktop"
-	@test "$$(grep -c 'window .* closed' build/serial.log)" = 2 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^(input|panel|terminal|desktop) " $(OUT)/serial.log || echo "close-test: nothing from the desktop"
+	@test "$$(grep -c 'window .* closed' $(OUT)/serial.log)" = 2 \
 	    && echo "close-test: both windows closed                             PASS" \
 	    || echo "close-test: both windows closed                             FAIL"
 	@test -s build/close.ppm && pnmtopng build/close.ppm > build/close.png 2>/dev/null && rm -f build/close.ppm && echo "wrote build/close.png" || true
@@ -1669,97 +1916,97 @@ win-test: iso
 	   for key in $(WIN_CORPUS_KEYS); do echo "sendkey $$key"; sleep 0.12; [ $$key = ret ] && sleep 4; done; \
 	   echo "screendump build/win.ppm"; sleep 1; echo quit ) \
 	  | timeout --foreground 360 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@tr -d '\r' < build/serial.log > build/win-lines.log
-	@grep -a "^terminal   : win\|^desktop    : /programs\|^desktop    : task" build/win-lines.log || echo "win-test: nothing from win"
-	@test $$(grep -acxF 'desktop    : /programs/reader/reader.exe started for the terminal, seeing /programs/reader alone' build/win-lines.log) -eq 9 \
-	    && test $$(grep -acE '^terminal   : win: reader.exe ended after [0-9]+ lines$$' build/win-lines.log) -eq 9 \
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@tr -d '\r' < $(OUT)/serial.log > $(OUT)/win-lines.log
+	@grep -a "^terminal   : win\|^desktop    : /programs\|^desktop    : task" $(OUT)/win-lines.log || echo "win-test: nothing from win"
+	@test $$(grep -acxF 'desktop    : /programs/reader/reader.exe started for the terminal, seeing /programs/reader alone' $(OUT)/win-lines.log) -eq 9 \
+	    && test $$(grep -acE '^terminal   : win: reader.exe ended after [0-9]+ lines$$' $(OUT)/win-lines.log) -eq 9 \
 	    && echo "win-test: the terminal ran it 9 times, to its end    PASS" \
 	    || echo "win-test: the terminal ran it 9 times, to its end    FAIL"
-	@grep -aqxF 'terminal   : win: spin.exe: spinning, and never ending' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: spin.exe ran 10 seconds and was stopped' build/win-lines.log \
+	@grep -aqxF 'terminal   : win: spin.exe: spinning, and never ending' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: spin.exe ran 10 seconds and was stopped' $(OUT)/win-lines.log \
 	    && echo "win-test: a program that never ends is stopped      PASS" \
 	    || echo "win-test: a program that never ends is stopped      FAIL"
-	@grep -aqxF 'terminal   : win: reader.exe: C:\*: reader.exe' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: reader.exe: current directory: C:\' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: reader.exe: keys.txt: not there (2, ERROR_FILE_NOT_FOUND)' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: reader.exe: c:/Etc/MOTD: not there (3, ERROR_PATH_NOT_FOUND)' build/win-lines.log \
+	@grep -aqxF 'terminal   : win: reader.exe: C:\*: reader.exe' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: reader.exe: current directory: C:\' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: reader.exe: keys.txt: not there (2, ERROR_FILE_NOT_FOUND)' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: reader.exe: c:/Etc/MOTD: not there (3, ERROR_PATH_NOT_FOUND)' $(OUT)/win-lines.log \
 	    && echo "win-test: its output came back; it saw its folder alone PASS" \
 	    || echo "win-test: its output came back; it saw its folder alone FAIL"
-	@grep -aqxF 'terminal   : win: reader.exe: command line: C:\reader.exe one "two three"' build/win-lines.log \
-	    && test $$(grep -acxF 'terminal   : win: reader.exe: command line: C:\reader.exe' build/win-lines.log) -eq 8 \
+	@grep -aqxF 'terminal   : win: reader.exe: command line: C:\reader.exe one "two three"' $(OUT)/win-lines.log \
+	    && test $$(grep -acxF 'terminal   : win: reader.exe: command line: C:\reader.exe' $(OUT)/win-lines.log) -eq 8 \
 	    && echo "win-test: it gets its command line, quoted as typed PASS" \
 	    || echo "win-test: it gets its command line, quoted as typed FAIL"
 	@size=$$(stat -c %s $(DIR_EXE)) \
-	    && grep -aqxF "terminal   : win: dir.exe: dir.exe  $$size" build/win-lines.log \
-	    && grep -aqxF "terminal   : win: dir.exe: 1 files, $$size bytes" build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: dir.exe: dir: x*.txt: error 2' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: dir.exe ended after 1 lines, exit code 1' build/win-lines.log \
+	    && grep -aqxF "terminal   : win: dir.exe: dir.exe  $$size" $(OUT)/win-lines.log \
+	    && grep -aqxF "terminal   : win: dir.exe: 1 files, $$size bytes" $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: dir.exe: dir: x*.txt: error 2' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: dir.exe ended after 1 lines, exit code 1' $(OUT)/win-lines.log \
 	    && echo "win-test: a compiled program lists its folder      PASS" \
 	    || echo "win-test: a compiled program lists its folder      FAIL"
-	@grep -aqxF 'terminal   : win: fault.exe: reading address 0' build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: fault.exe faulted: access violation (0xc0000005), after 1 lines' build/win-lines.log \
+	@grep -aqxF 'terminal   : win: fault.exe: reading address 0' $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: fault.exe faulted: access violation (0xc0000005), after 1 lines' $(OUT)/win-lines.log \
 	    && echo "win-test: a fault is told as Windows tells it      PASS" \
 	    || echo "win-test: a fault is told as Windows tells it      FAIL"
 	@c='terminal   : win: hello.exe: '; \
-	grep -aqxF "$${c}hello from C: 3 arguments" build/win-lines.log \
-	    && grep -aqxF "$${c}argv[0] = [C:\hello.exe]" build/win-lines.log \
-	    && grep -aqxF "$${c}argv[1] = [one]" build/win-lines.log \
-	    && grep -aqxF "$${c}argv[2] = [two three]" build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: hello.exe ended after 9 lines, exit code 2' build/win-lines.log \
-	    && grep -aqxF "$${c}hello from C: 1 arguments" build/win-lines.log \
-	    && grep -aqxF 'terminal   : win: hello.exe ended after 7 lines' build/win-lines.log \
+	grep -aqxF "$${c}hello from C: 3 arguments" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${c}argv[0] = [C:\hello.exe]" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${c}argv[1] = [one]" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${c}argv[2] = [two three]" $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: hello.exe ended after 9 lines, exit code 2' $(OUT)/win-lines.log \
+	    && grep -aqxF "$${c}hello from C: 1 arguments" $(OUT)/win-lines.log \
+	    && grep -aqxF 'terminal   : win: hello.exe ended after 7 lines' $(OUT)/win-lines.log \
 	    && echo "win-test: a C program gets argc, argv and its exit code PASS" \
 	    || echo "win-test: a C program gets argc, argv and its exit code FAIL"
 	@c='terminal   : win: hello.exe: '; \
-	test $$(grep -acxF "$${c}printf:    42|-7   |003.1|beef|ok" build/win-lines.log) -eq 2 \
-	    && test $$(grep -acxF "$${c}fprintf: +7 4000000000 0002.500 1.234568e+04 0.0001 Z    ab xy %" build/win-lines.log) -eq 2 \
-	    && test $$(grep -acxF "$${c}heap: malloc and free, calloc zeroed yes, last byte 64" build/win-lines.log) -eq 2 \
-	    && test $$(grep -acxF "$${c}thread-local: 42" build/win-lines.log) -eq 2 \
-	    && test $$(grep -acxF "$${c}atexit ran" build/win-lines.log) -eq 2 \
+	test $$(grep -acxF "$${c}printf:    42|-7   |003.1|beef|ok" $(OUT)/win-lines.log) -eq 2 \
+	    && test $$(grep -acxF "$${c}fprintf: +7 4000000000 0002.500 1.234568e+04 0.0001 Z    ab xy %" $(OUT)/win-lines.log) -eq 2 \
+	    && test $$(grep -acxF "$${c}heap: malloc and free, calloc zeroed yes, last byte 64" $(OUT)/win-lines.log) -eq 2 \
+	    && test $$(grep -acxF "$${c}thread-local: 42" $(OUT)/win-lines.log) -eq 2 \
+	    && test $$(grep -acxF "$${c}atexit ran" $(OUT)/win-lines.log) -eq 2 \
 	    && echo "win-test: ...and its C runtime prints, allocates, exits PASS" \
 	    || echo "win-test: ...and its C runtime prints, allocates, exits FAIL"
 	@w='terminal   : win: '; \
-	grep -aqxF "$${w}args.exe: args: 9 of 9 checks passed" build/win-lines.log \
-	    && grep -aqE "^$${w}args.exe ended after [0-9]+ lines, exit code 7$$" build/win-lines.log \
-	    && grep -aqxF "$${w}args.exe: args: 2 of 2 checks passed" build/win-lines.log \
+	grep -aqxF "$${w}args.exe: args: 9 of 9 checks passed" $(OUT)/win-lines.log \
+	    && grep -aqE "^$${w}args.exe ended after [0-9]+ lines, exit code 7$$" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}args.exe: args: 2 of 2 checks passed" $(OUT)/win-lines.log \
 	    && echo "win-test: args.exe: Windows' quoting whole, and exit codes PASS" \
 	    || echo "win-test: args.exe: Windows' quoting whole, and exit codes FAIL"
 	@w='terminal   : win: '; for n in printf heap files strings bigstack; do \
-	  grep -aqE "^$${w}$$n.exe: $$n: ([1-9][0-9]*) of \1 checks passed$$" build/win-lines.log \
-	    && grep -aqE "^$${w}$$n.exe ended after [0-9]+ lines$$" build/win-lines.log \
+	  grep -aqE "^$${w}$$n.exe: $$n: ([1-9][0-9]*) of \1 checks passed$$" $(OUT)/win-lines.log \
+	    && grep -aqE "^$${w}$$n.exe ended after [0-9]+ lines$$" $(OUT)/win-lines.log \
 	    && echo "win-test: $$n.exe: every check passed, exit code 0  PASS" \
-	    || { echo "win-test: $$n.exe: every check passed, exit code 0  FAIL"; grep -aE "^$${w}$$n.exe(: FAIL|: $$n:| ended)" build/win-lines.log | head -8; }; done
+	    || { echo "win-test: $$n.exe: every check passed, exit code 0  FAIL"; grep -aE "^$${w}$$n.exe(: FAIL|: $$n:| ended)" $(OUT)/win-lines.log | head -8; }; done
 	@w='terminal   : win: stdout.exe'; \
-	grep -aqxF "$${w}: stdout: 16 of 16 checks passed" build/win-lines.log \
-	    && grep -aqxF "$${w} ended after 31 lines" build/win-lines.log \
-	    && grep -aqxF "$${w}: putchar wraps: A" build/win-lines.log \
-	    && grep -aqxF "$${w}: stderr: printf 2" build/win-lines.log \
-	    && grep -aqxF "$${w}: fwrite: abcd" build/win-lines.log \
-	    && grep -aqxF "$${w}: after the long line" build/win-lines.log \
-	    && grep -aqxF "$${w}: part one, part two" build/win-lines.log \
-	    && grep -aqxF "$${w}: last words, no line feed" build/win-lines.log \
-	    && grep -aqE "^$${w}: long: (0123456789){10}" build/win-lines.log \
+	grep -aqxF "$${w}: stdout: 16 of 16 checks passed" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w} ended after 31 lines" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: putchar wraps: A" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: stderr: printf 2" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: fwrite: abcd" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: after the long line" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: part one, part two" $(OUT)/win-lines.log \
+	    && grep -aqxF "$${w}: last words, no line feed" $(OUT)/win-lines.log \
+	    && grep -aqE "^$${w}: long: (0123456789){10}" $(OUT)/win-lines.log \
 	    && echo "win-test: stdout.exe: streams, a long line, a part line at exit PASS" \
-	    || { echo "win-test: stdout.exe: streams, a long line, a part line at exit FAIL"; grep -aE "^$${w}(: FAIL|: stdout:| ended)" build/win-lines.log | head -8; }
-	@test $$(grep -acE '^verdigris  : moved from 0x140000000 to 0x400000, [1-9][0-9]* relocations$$' build/win-lines.log) -eq 12 \
+	    || { echo "win-test: stdout.exe: streams, a long line, a part line at exit FAIL"; grep -aE "^$${w}(: FAIL|: stdout:| ended)" $(OUT)/win-lines.log | head -8; }
+	@test $$(grep -acE '^verdigris  : moved from 0x140000000 to 0x400000, [1-9][0-9]* relocations$$' $(OUT)/win-lines.log) -eq 12 \
 	    && echo "win-test: it was moved from where its linker put it PASS" \
 	    || echo "win-test: it was moved from where its linker put it FAIL"
-	@grep -aqxF 'terminal   : win: /etc/motd: not a program Verdigris runs' build/win-lines.log \
+	@grep -aqxF 'terminal   : win: /etc/motd: not a program Verdigris runs' $(OUT)/win-lines.log \
 	    && echo "win-test: a file that is not a program is refused   PASS" \
 	    || echo "win-test: a file that is not a program is refused   FAIL"
-	@grep -aE "^desktop    : [0-9]+ frames (free|of)" build/win-lines.log | grep -oE '[0-9]+ frames( free)?' | tr '\n' ' '; echo
-	@grep -aoE '^desktop    : [0-9]+ frames of finished' build/win-lines.log | grep -oE '[0-9]+' \
+	@grep -aE "^desktop    : [0-9]+ frames (free|of)" $(OUT)/win-lines.log | grep -oE '[0-9]+ frames( free)?' | tr '\n' ' '; echo
+	@grep -aoE '^desktop    : [0-9]+ frames of finished' $(OUT)/win-lines.log | grep -oE '[0-9]+' \
 	    | awk '{ back += $$1 } END { exit back < 7 * 100 }' \
 	    && echo "win-test: each run gets back the last one's tasks   PASS" \
 	    || echo "win-test: each run gets back the last one's tasks   FAIL"
 	@# reader.exe's runs, the last after spin.exe was stopped and reaped.
-	@grep -aA1 -xF 'desktop    : /programs/reader/reader.exe started for the terminal, seeing /programs/reader alone' build/win-lines.log \
+	@grep -aA1 -xF 'desktop    : /programs/reader/reader.exe started for the terminal, seeing /programs/reader alone' $(OUT)/win-lines.log \
 	    | grep -aoE '^desktop    : [0-9]+ frames free' | grep -oE '[0-9]+' | tail -n +2 \
 	    | awk 'NR > 1 && last - $$1 > $(WIN_RUN_FRAMES) { bad = 1 } { last = $$1 } END { exit bad || NR != 8 }' \
 	    && echo "win-test: a run keeps no memory once it is over     PASS" \
 	    || echo "win-test: a run keeps no memory once it is over     FAIL"
-	@test $$(grep -aoE ', [0-9]+ memory objects$$' build/win-lines.log | sort -u | wc -l) -eq 1 \
+	@test $$(grep -aoE ', [0-9]+ memory objects$$' $(OUT)/win-lines.log | sort -u | wc -l) -eq 1 \
 	    && echo "win-test: the memory objects in use stay as many    PASS" \
 	    || echo "win-test: the memory objects in use stay as many    FAIL"
 	@test -s build/win.ppm && pnmtopng build/win.ppm > build/win.png 2>/dev/null && rm -f build/win.ppm; true
@@ -1782,8 +2029,8 @@ terminal-test: iso
 	   for key in $(TERMINAL_KEYS); do echo "sendkey $$key"; sleep 0.15; done; sleep 1; \
 	   echo "screendump build/terminal.ppm"; sleep 2; echo quit ) \
 	  | timeout --foreground 90 qemu-system-x86_64 $(QEMU_COMMON) \
-	      -serial file:build/serial.log -monitor stdio > /dev/null 2>&1 || true
-	@grep -E "^terminal " build/serial.log || echo "terminal-test: the terminal said nothing"
+	      -serial file:$(OUT)/serial.log -monitor stdio > /dev/null 2>&1 || true
+	@grep -E "^terminal " $(OUT)/serial.log || echo "terminal-test: the terminal said nothing"
 	@test -s build/terminal.ppm && pnmtopng build/terminal.ppm > build/terminal.png 2>/dev/null && rm -f build/terminal.ppm && echo "wrote build/terminal.png" || true
 
 # The trusted prompt, answered every way a person can answer it: Deny, no

@@ -219,3 +219,50 @@ fn completing_mid_line_does_not_double_the_space() {
     editor.complete(&NAMES);
     assert_eq!(editor.line(), "echo hi");
 }
+
+#[test]
+fn the_word_under_the_cursor() {
+    assert_eq!(typed("ca").word(), ("ca", true));
+    assert_eq!(typed("cat /et").word(), ("/et", false));
+    assert_eq!(typed("cat ").word(), ("", false));
+}
+
+#[test]
+fn a_folder_completes_with_a_slash_and_no_space() {
+    let mut editor = typed("cat /e");
+    assert!(editor.complete_word(&["/etc/", "/README"]).is_empty());
+    assert_eq!((editor.line(), editor.cursor()), ("cat /etc/", 9));
+}
+
+#[test]
+fn a_file_completes_with_a_space() {
+    let mut editor = typed("cat /etc/mo");
+    assert!(editor.complete_word(&["/etc/motd", "/etc/desktop.conf"]).is_empty());
+    assert_eq!(editor.line(), "cat /etc/motd ");
+}
+
+#[test]
+fn several_paths_complete_what_they_share() {
+    let mut editor = typed("cat /etc/d");
+    let choices = editor.complete_word(&["/etc/desktop.conf", "/etc/dock.conf", "/etc/motd"]);
+    assert_eq!(choices, ["/etc/desktop.conf", "/etc/dock.conf"]);
+    assert_eq!(editor.line(), "cat /etc/d");
+    let mut editor = typed("cat x");
+    assert!(editor.complete_word(&["/etc/motd"]).is_empty());
+    assert_eq!(editor.line(), "cat x");
+}
+
+#[test]
+fn a_paste_types_printable_text_at_the_cursor() {
+    let mut editor = typed("echo ");
+    assert_eq!(editor.paste("hi\tthere\n\u{7}é!"), 10);
+    assert_eq!(editor.line(), "echo hi there !");
+}
+
+#[test]
+fn a_paste_stops_at_the_line_s_end() {
+    let mut editor = typed("");
+    let long = "x".repeat(MAX + 10);
+    assert_eq!(editor.paste(&long), MAX);
+    assert_eq!(editor.line().len(), MAX);
+}

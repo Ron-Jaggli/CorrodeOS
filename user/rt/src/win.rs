@@ -46,6 +46,7 @@ impl NotStarted {
         match self {
             NotStarted::TooLong => "the command line is too long",
             NotStarted::NotTaken => "the desktop would not take the command line",
+            NotStarted::NoAnswer(crate::Error::TimedOut) => "the desktop did not answer in time",
             NotStarted::NoAnswer(_) => "the desktop did not answer",
             NotStarted::Refused(2) => "no such file",
             NotStarted::Refused(5) => "this program may not run one",
@@ -55,23 +56,25 @@ impl NotStarted {
     }
 }
 
+/// How long the runner has to take a program: loading one is milliseconds.
+const RUNNER_WAIT_NS: u64 = 5_000_000_000;
+
 /// Run what `text` says -- the program's absolute path, a line feed, and
 /// its arguments quoted as on Windows -- and give `each` its output: each
-/// piece of text, and whether it ends a line.
-pub fn run(text: &str, mut each: impl FnMut(&str, bool)) -> Result<Ended, NotStarted> {
-    if text.len() > window::RUN_TEXT_MOST {
-        return Err(NotStarted::TooLong);
-    }
-    for chunk in text.as_bytes().chunks(32) {
-        let mut bytes = [0u8; 32];
-        bytes[..chunk.len()].copy_from_slice(chunk);
-        let taken = crate::call(app::RUNNER, Message::new(window::RUN_TEXT, words_of(&bytes)), None);
-        if !taken.is_ok_and(|answer| answer.message.words[0] == 1) {
-            return Err(NotStarted::NotTaken);
-        }
-    }
+/// piece of text, and whether it ends a line. `note` gets the kernel's
+/// lines about the program (where it faulted), likewise in pieces; they
+/// are not the program's.
+pub fn run(
+    text: &str,
+    mut each: impl FnMut(&str, bool),
+    mut note: impl FnMut(&str, bool),
+) -> Result<Ended, NotStarted> {
+    // The runner is the window server's: if it ever stopped answering, the
+    // program asking (Files, a terminal) must not stop with it.
+    let deadline = crate::now_ns().saturating_add(RUNNER_WAIT_NS);
+    stage(text, deadline)?;
     let _ = crate::delete(app::PROGRAM);
-    let answer = crate::call(app::RUNNER, Message::new(window::RUN, [0; 4]), Some(app::PROGRAM))
+    let answer = crate::call_until(app::RUNNER, Message::new(window::RUN, [0; 4]), Some(app::PROGRAM), deadline)
         .map_err(NotStarted::NoAnswer)?
         .message
         .words;
@@ -92,6 +95,8 @@ pub fn run(text: &str, mut each: impl FnMut(&str, bool)) -> Result<Ended, NotSta
         match received.message.label {
             log::TEXT => each(piece, false),
             log::LINE => each(piece, true),
+            log::NOTE_TEXT => note(piece, false),
+            log::NOTE => note(piece, true),
             log::END => {
                 break match words[0] {
                     log::END_RUNNING => Ended::StillRunning,
@@ -105,6 +110,71 @@ pub fn run(text: &str, mut each: impl FnMut(&str, bool)) -> Result<Ended, NotSta
     };
     let _ = crate::delete(app::PROGRAM);
     Ok(ended)
+}
+
+/// Send `text` ahead of a `RUN` (or a `WIN_MISSING`).
+fn stage(text: &str, deadline: u64) -> Result<(), NotStarted> {
+    if text.len() > window::RUN_TEXT_MOST {
+        return Err(NotStarted::TooLong);
+    }
+    for chunk in text.as_bytes().chunks(32) {
+        let mut bytes = [0u8; 32];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        let taken = crate::call_until(app::RUNNER, Message::new(window::RUN_TEXT, words_of(&bytes)), None, deadline);
+        if !taken.is_ok_and(|answer| answer.message.words[0] == 1) {
+            return Err(NotStarted::NotTaken);
+        }
+    }
+    Ok(())
+}
+
+/// Every function Verdigris offers, to `each` as DLL and name: read from
+/// the table the loader binds imports from (`window::WIN_EXPORTS`), for
+/// `win --list`.
+pub fn each_export(each: impl FnMut(&str, &str)) -> Result<(), NotStarted> {
+    let deadline = crate::now_ns().saturating_add(RUNNER_WAIT_NS);
+    listing(window::WIN_EXPORTS, deadline, each)
+}
+
+/// Every import of the program at `path` that Verdigris does not have, to
+/// `each` as DLL and name, without running it (`window::WIN_MISSING`): why
+/// `win` would refuse it, for `win --why`.
+pub fn each_missing(path: &str, each: impl FnMut(&str, &str)) -> Result<(), NotStarted> {
+    let deadline = crate::now_ns().saturating_add(RUNNER_WAIT_NS);
+    stage(path, deadline)?;
+    listing(window::WIN_MISSING, deadline, each)
+}
+
+/// Read `WIN_EXPORTS` or `WIN_MISSING` entry by entry.
+fn listing(label: u64, deadline: u64, mut each: impl FnMut(&str, &str)) -> Result<(), NotStarted> {
+    let ask = |which: u64, part: u64| {
+        crate::call_until(app::RUNNER, Message::new(label, [which << 1 | part, 0, 0, 0]), None, deadline)
+            .map(|answer| answer.message.words)
+            .map_err(NotStarted::NoAnswer)
+    };
+    let mut which = 0;
+    loop {
+        let head = ask(which, 0)?;
+        if head[0] == u64::MAX {
+            return Err(NotStarted::Refused(head[1]));
+        }
+        if which >= head[0] {
+            return Ok(());
+        }
+        let rest = ask(which, 1)?;
+        let mut dll = [0u8; 16];
+        dll[..8].copy_from_slice(&head[1].to_le_bytes());
+        dll[8..].copy_from_slice(&head[2].to_le_bytes());
+        let mut name = [0u8; 40];
+        name[..8].copy_from_slice(&head[3].to_le_bytes());
+        for (chunk, word) in name[8..].chunks_mut(8).zip(rest) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        let text = |bytes: &[u8]| -> usize { bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len()) };
+        let (dll, name) = (&dll[..text(&dll)], &name[..text(&name)]);
+        each(core::str::from_utf8(dll).unwrap_or("?"), core::str::from_utf8(name).unwrap_or("?"));
+        which += 1;
+    }
 }
 
 /// A fault as Windows names the exception, and the exception code, which

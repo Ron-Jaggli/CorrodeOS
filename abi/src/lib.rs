@@ -42,6 +42,10 @@ pub const SYS_SEND: u64 = 2;
 /// Send and block for an answer. Needs WRITE, same as a send. `r14` is the
 /// slot a capability arriving in the answer should land in, or `NO_SLOT`.
 pub const SYS_CALL: u64 = 3;
+/// [`SYS_CALL`], giving up when the monotonic clock ([`SYS_CLOCK`]) reads
+/// `r15` nanoseconds: the status is then `error::TIMED_OUT`, and an answer
+/// that comes later is refused, never read as the answer to another call.
+pub const SYS_CALL_UNTIL: u64 = 23;
 /// Block until a message arrives on an endpoint capability. Needs READ.
 ///
 /// On an interrupt capability, block until the device signals: the message
@@ -172,6 +176,9 @@ pub mod error {
     pub const FORGED: u64 = 11;
     /// The secure core is not there to ask.
     pub const UNAVAILABLE: u64 = 12;
+    /// A call with a deadline ([`SYS_CALL_UNTIL`](super::SYS_CALL_UNTIL))
+    /// was not answered by then.
+    pub const TIMED_OUT: u64 = 13;
 }
 
 /// What a capability points at, as `SYS_IDENTIFY` reports it in bits 8 and
@@ -452,8 +459,68 @@ pub mod window {
     /// [`RUN_TEXT_MOST`] or this is not the runner's endpoint.
     pub const RUN_TEXT: u64 = 88;
     pub const RUN_TEXT_MOST: usize = 2048;
+    /// The open windows, for the desktop menu's list: as the switcher
+    /// orders them (the one in front first, minimized ones last), taken
+    /// when the menu was opened. Word 0 picks which, word 1 which part.
+    /// Part 0 answers the count, that window's id, and word 2 its flags
+    /// ([`LISTED_FRONT`], [`LISTED_MINIMIZED`]) with its dock tile's colour
+    /// (0xRRGGBB) shifted up 8; part 1 the title as the person sees it
+    /// ("Terminal 2 - /etc"), up to 32 bytes. Past the last, all zero but
+    /// the count.
+    pub const WINDOWS: u64 = 100;
+    pub const LISTED_FRONT: u64 = 1;
+    pub const LISTED_MINIMIZED: u64 = 2;
+    /// Bring window word 0 -- an id [`WINDOWS`] listed -- to the front,
+    /// back from the dock if it was minimized. Answers 1 if it was one.
+    pub const RAISE_WINDOW: u64 = 101;
+    /// To the window with the keyboard: Alt+C was pressed. Copy what this
+    /// program would copy (put it with [`CLIP_PUT`]), or nothing: a
+    /// passcode field copies nothing.
+    pub const COPY: u64 = 102;
+    /// To the window with the keyboard: Alt+V. Take the clipboard with
+    /// [`CLIP_GET`] and insert it where the person is typing.
+    pub const PASTE: u64 = 103;
+    /// A call: put text on the clipboard. Word 0 is the byte offset in its
+    /// low 32 bits (0 starts new text, and only then may another program
+    /// put; else it must follow on from this program's last part) and the
+    /// part's length, at most 24, above them; words 1-3 the bytes. The
+    /// answer's word 0 is 1 if taken, word 1 the length now.
+    pub const CLIP_PUT: u64 = 104;
+    /// A call: word 0 a byte offset. The answer's word 0 is the text's
+    /// length, words 1-3 up to 24 bytes from the offset, zero-padded.
+    pub const CLIP_GET: u64 = 105;
+    /// Most the clipboard holds, in bytes.
+    pub const CLIP_MOST: usize = 1024;
+    /// A call: `/tmp`, the blob the kernel keeps (a ustar archive, see
+    /// `corrode_shell::tmp`). Word 0 a byte offset. The answer's word 0 is
+    /// the version in its high 32 bits and the length in its low ones;
+    /// words 1-3 up to 24 bytes from the offset.
+    pub const TMP_GET: u64 = 106;
+    /// A call: stage part of a new copy of `/tmp`, as [`CLIP_PUT`] puts:
+    /// word 0 the offset (low 32 bits; 0 starts a copy) and the part's
+    /// length above them, words 1-3 the bytes. Word 0 of the answer is 1 if
+    /// taken.
+    pub const TMP_PUT: u64 = 107;
+    /// A call: put the caller's staged copy, word 1 bytes long, in place if
+    /// `/tmp` is still at version word 0. The answer's word 0 is 1 if it
+    /// was, word 1 the version now.
+    pub const TMP_COMMIT: u64 = 108;
+    /// On the runner's endpoint: what Verdigris offers, for `win --list`.
+    /// Word 0 is which entry times two, plus the part. Part 0 answers the
+    /// count, the DLL's name (16 bytes) in words 1-2 and the function's
+    /// first 8 bytes in word 3; part 1 the function's bytes 8 to 40 in
+    /// words 0-3.
+    pub const WIN_EXPORTS: u64 = 109;
+    /// On the runner's endpoint: the imports Verdigris does not have of the
+    /// program [`RUN_TEXT`] named (which stays for a `RUN`), in the
+    /// program's order, one at a time as [`WIN_EXPORTS`] answers. Nothing
+    /// runs. A count of `u64::MAX` is a refusal, word 1 its Windows error
+    /// (2, no such file; 193, not a program Verdigris runs).
+    pub const WIN_MISSING: u64 = 110;
+    /// Most `/tmp` may be, in bytes (`corrode_shell::tmp::MOST` too).
+    pub const TMP_MOST: usize = 64 * 1024;
     /// The calls only the shell endpoint takes.
-    pub const SHELL_ONLY: [u64; 6] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT];
+    pub const SHELL_ONLY: [u64; 8] = [SET_THEME, QUIT, LIST, RAISE, HISTORY, CONTEXT, WINDOWS, RAISE_WINDOW];
 
     /// Most a window may be, either way.
     pub const MAX_WIDTH: u32 = 1920;
@@ -521,6 +588,12 @@ pub mod log {
     pub const END_STOPPED: u64 = 2;
     /// It faulted, on the exception vector in word 1, and was stopped.
     pub const END_FAULTED: u64 = 3;
+    /// The kernel, to whoever reads a program's output: a line about the
+    /// program, not from it (where it faulted). Pieces as for [`TEXT`]
+    /// and [`LINE`]: every one but the last is `NOTE_TEXT`, the last
+    /// `NOTE`. Shown, and not counted among its lines.
+    pub const NOTE_TEXT: u64 = 4;
+    pub const NOTE: u64 = 5;
     /// Bytes in one message.
     pub const CAPACITY: usize = 32;
 }

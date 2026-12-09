@@ -336,8 +336,8 @@ The short version, for reading first. The numbered log below has the detail.
   Super modifier yet, and Alt is what Plasma uses.
 - Known gap: Alt+Tab switches at once. There is no macOS-style switcher
   overlay while Alt is held.
-- Known gap: Alt+, needs the dock (`dock = off` means it can only focus a
-  Settings window that is already open).
+- ~~Known gap: Alt+, needs the dock (`dock = off` means it can only focus a
+  Settings window that is already open).~~ Closed in section 104.
 - Screenshot: `build/progress-10-shortcuts.png`.
 
 ## 13. Dock hover
@@ -945,8 +945,8 @@ The short version, for reading first. The numbered log below has the detail.
   (`build/dock-menu.png`) and pick Quit Terminal; "quit asked 2
   window(s)". Full suite PASSes on both GPUs (23 checks each);
   input-test is 170 / 0 default, 177 / 0 virtio.
-- Known gap: no "Show All Windows" or list of open windows in the menu,
-  as macOS has.
+- ~~Known gap: no "Show All Windows" or list of open windows in the menu,
+  as macOS has.~~ Closed in section 106: the desktop menu lists them.
 - Screenshot: `build/progress-36-dock-menu.png`.
 
 ## 38. Tidying the docs
@@ -3901,6 +3901,542 @@ list were not rerun (untouched by this branch); some captured frames look
 torn (probably screendump vs present, unproven); no real hardware, only QEMU;
 no claim about perceived smoothness.
 
+## 103. A faster test loop: `test-quick`, `test-all -j N`, failures that show their cause
+
+- `scripts/tests.tbl` is the one table of the boot tests: each test's mode and
+  the paths whose change should run it. `scripts/test-run.sh` reads it, inside
+  the container, for both new targets.
+- `./corrode test-quick` maps what changed (the working tree against HEAD, or
+  the last commit if the tree is clean; `SINCE=ref` for a range) to the tests
+  that exercise it, and says, path by path, which it chose and why. A change
+  under `abi/`, `kernel/src/ipc*`, `Cargo.toml`/`Cargo.lock`, the Makefile,
+  `./corrode` or the runner itself, or a path no row names, falls back to the
+  full list and says so. Documentation (`*.md` under docs/, README, PROGRESS)
+  runs nothing. The changed list is asked of git by `./corrode` on the host:
+  in a git worktree, `.git` points outside the one directory the container
+  sees.
+- `./corrode test-all -j N` runs every test, N boot tests at a time
+  (`TESTS="a-test b-test"` for a subset). One line per test, `PASS`, `FAIL`
+  or `RAN`, a total, and a non-zero exit on any failure. `RAN` is a test
+  with no check of its own (terminal-test, perf-test): it booted and
+  finished, and is never counted as a pass.
+- Parallel safety: a test marked `par` only reads build/corrode.iso, built
+  once up front, and runs as `make -o iso NAME OUT=build/par/NAME`. The
+  Makefile's new `OUT` (default `build`, so a single test's logs are where
+  they always were) is where it writes the files every test shared a name
+  for: serial.log and the `*-lines.log` files. Screenshots already had one
+  name per test. No test uses QMP or VNC ports (the monitor is on stdio), so
+  there was nothing to give each one. Tests that build their own image
+  (fade, passcode, vault, rekey, verify), time things (perf) or rebuild the
+  kernel with a feature (prompt, fault, wx, stack, user) are `ser`: they run
+  alone afterwards, and the plain image is rebuilt after the feature ones.
+  Each guest keeps the README's CPUS=4 and 512M.
+- On a failure the runner prints the last 30 lines of that test's serial log
+  and its screenshot paths (the ones it says it wrote, or else the ones named
+  after it that appeared while it ran; not every new PNG, which under `-j`
+  would name another test's). Nothing extra on a pass.
+- `scripts/corrode-mcp.py`: `targets` has a `quick` group (test-quick,
+  test-all); `JOBS`, `SINCE` and `TESTS` are allowed env knobs; a passing
+  `test-quick` is cached on the files it chose (their paths, sizes and
+  mtimes, and HEAD), not on the whole tree.
+- `.gitignore`: `scripts/__pycache__/` and `.delta/worktrees/`; neither had a
+  tracked file (`git ls-files` first).
+- Checked, on this machine (QEMU with KVM, 16 host cores, shared with other
+  agents' builds during the serial run):
+  - serial (`JOBS=1`, the full list): 53 tests, 49 PASS, 2 FAIL, 2 RAN; about
+    24 min (the tests' own times add up to 1441 s);
+  - `./corrode test-all -j 3`: 53 tests, 49 PASS, 2 FAIL, 2 RAN in 739 s
+    (12 min 20 s wall). Every test's verdict matches the serial run's.
+    Most boot tests are paced by the monitor's fixed sleeps, so each takes
+    the same time either way, and three at once cuts the wall time roughly
+    in half (the `ser` group, about 7 min, still runs alone).
+  - A deliberately broken check (title-test expecting `/nowhere`, reverted
+    after): FAIL, the last 30 serial lines, `screenshot: build/title.png`,
+    exit status non-zero, beside a dock-test that passed and printed nothing
+    else.
+- The two failures are not the runner's: `vault-test` ("a wrong passcode is
+  refused first") and `rekey-test` fail the same way serially and in
+  parallel, and on HEAD's Makefile. The runner's evidence shows why:
+  `build/vault-locked.png` is black, so the lock screen is not up yet when
+  the test types its wrong passcode `SHOT_DELAY + 1` s after boot; the
+  passcode goes nowhere and the vault opens on the right one. A test that
+  waits on the log's `lock : locked` would fix it.
+- **Choice:** JOBS defaults to 1. More is faster, but it is the person's
+  machine to load.
+- **Choice:** the core of the desktop (windows.rs, surface.rs, main.rs, the
+  runtime) maps to a smoke set (boot, input, terminal, close, dock and the
+  window tests), not to everything. Widen a row when a change slips through.
+- Known gaps:
+  - the table is hand-kept: a new boot test is not run by `test-quick` or
+    `test-all` until a row names it;
+  - `GPU=virtio` is a knob for the whole run, not a per-test column;
+  - the mapping is by path prefix, not by what a change calls.
+
+## 104. Alt+, with the dock off
+
+- With `dock = off`, Alt+, now starts Settings itself: the desk asks the
+  launcher directly (`input::launch(launcher::SETTINGS)`), the same call the
+  dock's icon makes, without needing a dock to exist. "desktop : starting
+  Settings without a dock" in the log. An open Settings is still only
+  brought forward.
+- Same fix for Alt+Space's "show in Files" (reveal): with no dock and no
+  Files open it starts Files through the launcher and hands it the path, as
+  the dock path does. It used to say "no dock to start Files from".
+- New `./corrode nodock-test`: an image whose desktop.conf adds `dock = off`
+  (the Makefile's new `conf_iso` helper, made for this and reusable), Alt+,
+  twice: one start, no dock line in the log, Settings opens
+  (`build/nodock.png`). Fails before the fix (no start line, no Settings).
+  shortcut-test, reveal-test and search-test still PASS.
+- Known gap: Alt+Space search itself still needs the dock: it searches the
+  dock's apps ("no dock to search").
+
+## 105. Windows that say which one they are
+
+- Two terminals used to look alike in the switcher and on their title bars.
+  Now a window gets a number when it opens: the smallest one no open window
+  with its title has. The second terminal is shown as "Terminal 2"
+  ("Terminal 2 - /etc" with its folder), on its title bar, in Alt+Tab (which
+  draws the title bar's own stencil) and in the desktop menu's new list.
+- At display time only (`windows::display_title`, used by `caption`): the
+  title the program sent is unchanged and is still what the dock, Quit,
+  notifications and the reserved-title check match on. The number is kept
+  until the window closes, so nothing renumbers under the person: close
+  "Terminal" and "Terminal 2" stays "Terminal 2"; the next terminal takes
+  the free 1. Docked windows, popovers and covers get none.
+- Which windows are open is asked of the tasks before the table's lock is
+  taken (the order `titled` already uses, so no lock nests in another);
+  any window made in between counts as open, so two opening at once on two
+  CPUs cannot both get the same number.
+- "desktop : window N is shown as "Terminal 2"" in the log. Checked by the
+  new windowlist-test (section 106): a second terminal is "Terminal 2"; the
+  first exits; the next is "Terminal" while the other keeps its 2. title-test,
+  switcher-test and dock-windows-test still PASS.
+
+## 106. A list of open windows in the desktop menu
+
+- The desktop's right-click menu ends with a Windows section: a row for
+  each open window, its dock tile's colour as a small icon, its title as
+  the person sees it ("Terminal 2 - /etc"), the one in front marked with a
+  dot, minimized ones dimmed. Up to ten rows, then "and N more (Alt+Tab)".
+  Click a row, or reach it with the arrows (Up from nothing wraps straight
+  to the last window) and press Return: the window comes to the front, back
+  from the dock if it was minimized.
+- One list, not two: the switcher's ordering is now a function,
+  `Desk::switch_order` (the one in front, then most recently in front,
+  then never in front, minimized last), which Alt+Tab and the menu both
+  call. When the desktop is right-clicked the desk takes that order as a
+  snapshot into `context` (beside what was clicked, which the menu already
+  asks for), so the menu shows the windows as they were when it opened.
+- Two window-server calls, shell endpoint only (`SHELL_ONLY`):
+  `window::WINDOWS` (100) answers the snapshot a row at a time, and
+  `window::RAISE_WINDOW` (101) raises one by id, and only an id the
+  snapshot listed, through the queue the dock menu's RAISE already uses.
+  **Choice:** 100 and 101 rather than the next free numbers, which another
+  branch in progress already uses (89, 90).
+- **Choice:** the list goes at the bottom of the menu. At the top it moved
+  every item below it, and Down-then-Return for New Terminal (surfaces-test)
+  and the hover positions menu-test uses would have picked a window instead.
+- New `./corrode windowlist-test`: a terminal from the dock, one from New
+  Terminal, the menu (`build/windowlist.png`), Up, Return raises the first
+  ("the menu brought window 1 forward"), it exits, another from New
+  Terminal, the menu again (`build/windowlist-after.png`). Its checks fail
+  without the list (no pick, no raise) or without section 105. menu-test,
+  surfaces-test, switcher-test, dock-windows-test, dock-menu-test,
+  title-test, shortcut-test, close-test and churn-test PASS beside it
+  (`test-all -j 3`).
+- Known gaps:
+  - the icon is the tile's colour, not the dock's glyph: the menu is a
+    ring 3 program and the stencils are the kernel's;
+  - there is no key that opens the desktop menu itself; once it is open
+    every row is reachable from the keyboard.
+
+## 107. The clock from the RTC, checked at a fixed date
+
+- The RTC was already read once at boot (section 17); what was missing was
+  a check that could fail. The decoding moved from `kernel/src/rtc.rs` to
+  `corrode_theme::clock::rtc_unix`, unchanged in what it accepts but for
+  two refusals it lacked (hour 0 in 12-hour mode, minute or second past
+  59), so the host tests can reach it: BCD and binary, 24-hour and 12-hour
+  (PM in the hour's top bit; 12 AM is midnight, 12 PM noon), a board with
+  no century register, and readings that are not a date. 389 host tests
+  PASS (381 before, +8).
+- The kernel's log line now says how the chip keeps time: "rtc :
+  2027-03-14 21:26:55 UTC (BCD register B 0x02)".
+- New `./corrode rtc-test`: QEMU's RTC set to `-rtc base=2027-03-14T21:26:53`;
+  the log has that date, and the menu bar reads "Sun 14 Mar  21:26"
+  (`build/rtc.png`). QEMU keeps its RTC in BCD, 24-hour, and has no switch
+  for the others, so those are checked on the host only.
+- The monotonic TSC clock is still the only thing motion samples; the RTC
+  only anchors the wall time shown.
+- Known gap (unchanged): no NTP, so the wall clock drifts with the
+  monotonic clock over long uptimes.
+
+## 108. Terminal: Tab completes paths
+
+- Tab already completed command names (`corrode_line::Editor::complete`),
+  and `history` and `clear` were already builtins (`clear` also Ctrl+L).
+  What was missing was paths: Tab after a command, or on any word with a
+  `/`, now completes from the terminal's own tree. `Shell::complete_path`
+  lists the entries of the folder the word names (absolute, relative,
+  `../`) whose names start with what follows its last `/`; a folder
+  completes with `/` and no space, to go on into, a file with a space.
+  Several choices fill in what they share and are shown, as for commands.
+- Completion lists names from the same `Fs` that `ls` and `cat` read and
+  opens nothing, so it cannot show a file the shell could not `cat`.
+- `&` is still refused on purpose; untouched.
+- Host tests: `Editor::word` and `complete_word` (folder, file, several,
+  none) in line/, `complete_path` (absolute, relative, a file is not a
+  folder, the working folder, `../`) in shell/: 395 host tests PASS.
+- New `./corrode complete-test`: "cat /et", Tab, "mo", Tab, Return runs
+  "cat /etc/motd" (`build/complete.png`). Without the change the line is
+  "cat /etmo". terminal-test still runs as before.
+
+## 109. A clipboard: Alt+C and Alt+V
+
+- One piece of text, held by the kernel (`kernel/src/clipboard.rs`), up to
+  1 KiB (`window::CLIP_MOST`), gone at shutdown. Two calls on the window
+  server's endpoint, which every program with a window has, added as
+  `window::HISTORY` was: `CLIP_PUT` (24 bytes a call at a byte offset; 0
+  starts new text, and only the task that started it may continue it) and
+  `CLIP_GET` (24 bytes from an offset, and the length). Words only: no new
+  syscall, no pointer.
+- Alt+C and Alt+V are shortcuts like Alt+Q: the desk tells the window in
+  front (`window::COPY`, `window::PASTE`, `Event::Copy`, `Event::Paste`)
+  and the program decides. The terminal copies its input line and pastes
+  into it at the cursor (`Editor::paste`: printable ASCII, a line break or
+  tab as a space, up to the line's 120). Settings' passcode fields take a
+  paste as typing (letters, digits and symbols, no `#`, up to 32) and
+  refuse a copy: "copy refused: a passcode field is not copied". The log
+  says how many bytes were put and taken and by which task, never what.
+- README: Alt+C / Alt+V beside Alt+Q and Alt+Tab.
+- Host tests: `Editor::paste` (what it drops, where it stops). New
+  `./corrode clipboard-test`: "echo ab", Alt+C, Ctrl+C, Alt+V twice,
+  Return runs "echo abecho ab"; then Settings' passcode row: "1234",
+  Alt+C refused, Alt+V pastes 6 characters (`build/clipboard.png`, ten
+  dots), and the clipboard was filled once, by the terminal.
+- **Choice:** any program with a window may read the clipboard, as on the
+  other desktops: putting text there is the person's act (Alt+C to the
+  window in front), and a passcode field never does.
+- Known gaps: no selection, so the terminal copies its whole input line,
+  not its output; Files, the lock screen and About do not take part.
+
+## 110. A writable /tmp, and mkdir, touch, cp, mv, rm
+
+- `/tmp` is the one place a person can write: kept in memory by the
+  kernel, shared by every terminal and Files, gone at reboot. `help` says
+  so. The rest of the tree is still the boot medium's (or the vault's),
+  read-only.
+- The kernel keeps it as one versioned blob (`kernel/src/tmpfs.rs`), a
+  ustar archive of at most 64 KiB, and never reads it: three calls on the
+  window server's endpoint, words only (`window::TMP_GET` at an offset with
+  the version, `TMP_PUT` to stage a new copy 24 bytes a call, `TMP_COMMIT`
+  to put it in place only if the version is still the one the change was
+  made to). Everything that makes it a tree is in `corrode_shell::tmp`,
+  where the host tests reach it.
+- **Choice:** a blob with compare-and-swap rather than a file server in the
+  kernel. Two programs writing at once cannot lose each other's change:
+  the one that loses re-reads and makes its change again (three tries).
+  The kernel holds 64 KiB of bytes and a number, and parses nothing a
+  program wrote.
+- What any program wrote is not trusted by what reads it:
+  `Fs::with_tmp` lays the blob over the tree but takes only what lies under
+  `/tmp` from it, so an archive with an `/etc/motd` in it changes nothing
+  outside `/tmp` (host-tested). A blob that does not read is an empty
+  `/tmp`.
+- The shell lays `/tmp` over its tree before each pipeline, so `mkdir -p
+  a/b && touch a/b/c; ls a/b` sees its own writes. `mkdir [-p]`, `touch`,
+  `cp FILE DEST` (the source may be anywhere `cat` can read; the
+  destination, or a folder there, in `/tmp`), `mv` (both ends in `/tmp`;
+  folders move with what is in them) and `rm [-r]` (`/tmp` itself stays).
+  Anywhere else: "mkdir: /etc/new: cannot write files: the file system is
+  read-only", the message a `>` gets. The terminal's Tab completes into
+  `/tmp` too.
+- Files lists `/tmp` among the root's folders and as the last place in the
+  sidebar, reads it again when it opens a folder and when it comes back to
+  the front, and shows what a terminal wrote.
+- Host tests (shell/): every command, a refusal for each outside `/tmp`
+  (and no write), the working folder, a pipeline seeing its own writes,
+  each error message, the 64 KiB limit, a lost race retried keeping both
+  writes, a forged `/etc/motd` in the blob ignored, the archive round
+  trip, no `/tmp` at all: 406 host tests PASS.
+- New `./corrode tmp-test`: `mkdir /tmp/notes`, `cp /etc/motd /tmp/notes`,
+  `touch /README` (refused: two writes in the log, not three), then Files
+  from the dock into `/tmp/notes`: "/tmp/notes (1 items)"
+  (`build/tmp.png`). files, files-run, reveal, search, shell, win,
+  complete and clipboard tests still PASS.
+- Known gaps:
+  - `>` still refuses to write a file, even in `/tmp`;
+  - Files shows `/tmp` but cannot change it (no delete, no new folder);
+  - names longer than 98 bytes are refused (one ustar name field);
+  - 24 bytes a call: reading a full 64 KiB `/tmp` is about 2,700 calls.
+
+## 111. Settings in the vault: open, waiting for a decision
+
+- Already true: Settings' choices survive a reboot. The theme's four
+  words, which carry the look, the dock (on, size, magnify) and the motion
+  speed, go to sector 0 of the disk through `store::SAVE` (store-test).
+  With a vault on that disk they are still written there in the clear.
+- Asked (docs/prompts/qol-1): keep them through the vault's sealed write
+  path. That path (`vault::reseal`) needs the passcode: the key is made
+  from it with 200,000 rounds of PBKDF2 and wiped as soon as the vault is
+  open (section 78), so after unlocking nothing in the kernel can seal
+  anything. PROGRESS has not decided how settings should be sealed, so this
+  stops here, as the prompt asks. Options:
+  1. **Keep the vault's key in kernel memory while it is open** (wiped on
+     shutdown; the lock screen does not shut the vault today), and seal
+     the settings into a small sealed record of their own (new nonce per
+     write, two slots, header last, as reseal does). Every change is kept
+     at once. Costs: the key stays in RAM for the session, which section
+     78 chose not to do.
+  2. **Seal them only when the passcode is given** (at unlock, and at a
+     passcode change): the settings of the last session are sealed at the
+     next unlock. Nothing new stays in memory. Costs: changes are lost if
+     the machine stops before the next unlock, and until then they are in
+     the clear on sector 0 anyway, which is what it was meant to stop.
+  3. **Ask for the passcode in Settings** to keep a change sealed. Costs:
+     a prompt for every look change.
+- Recommendation: 1, with the key wiped when the vault is shut (a
+  shutdown, or a future "lock and shut" Alt+L), because the files
+  themselves are already open in memory for the whole session, so a key
+  beside them adds little exposure, and it is the only option that keeps
+  every change sealed. Not implemented.
+- Without a vault nothing changes: the theme stays on sector 0, and the
+  log says "store : kept the theme on the disk", as today.
+
+## 112. Memory comes back after every window: proved, on both GPUs
+
+- What the prompt (docs/prompts/qol-3) asked for was mostly done already:
+  under `GPU=virtio` the driver forgets a closed window's surface
+  (`gpu::FORGET`, section 30), and a finished task's page tables, frames
+  and capabilities are given back and its kernel stack (guard page and
+  all, still mapped) reused (sections 86-87). What was missing was a test
+  that watches the frames and fails if they do not come back.
+- The desk now logs the free frames as each window opens ("frames : N
+  free as window W opened"); by then the last program's task has been
+  reaped, at its successor's spawn.
+- New `./corrode frames-test`: a terminal from the dock and `exit`,
+  `CHURN_ROUNDS` (30) times. Over the second half (after the heap and the
+  surface pool have warmed up) the free count must stay within
+  `FRAMES_SLACK` (8) frames.
+  - default GPU: 113405 free at the first window, then 112014 at every
+    one of the other thirty. PASS.
+  - `GPU=virtio`, one test at a time: 107730, then 106337 (106343 twice):
+    the surface pool grew by one surface and stayed. PASS.
+  - With a deliberate leak of one frame per window (reverted): 111999 at
+    the 15th, 111983 at the last. FAIL, as it must.
+- Under `GPU=virtio` the pool can grow by a surface or a few (1393 frames
+  each, a full screen's room): a new window may open before the painter,
+  asleep because nothing moved, has had the driver forget the last one's
+  surface. It is bounded by the surface table (16) and reused after, never
+  a leak per window; freeing a surface outright needs a TLB shootdown,
+  which this kernel does not have (section 86's choice for stacks too).
+- Found: under `GPU=virtio`, three guests side by side fail churn-test,
+  surfaces-test and frames-test on timing alone (the terminal opens too
+  slowly for the scripted keys); one at a time all three PASS. The runner
+  now runs boot tests one at a time under `GPU=virtio`, and says so.
+- What was checked for safety: nothing new frees memory. The reaping is
+  section 86's (a finished task whose CPU has left it, in task context,
+  before a spawn); surfaces are retired as section 10 set out (program
+  finished, layers out of the scene, renderer and driver detached,
+  capability deleted).
+- README: the "Not yet" line no longer says frames are never reclaimed.
+- Known gap: kernel stacks and surfaces are reused, not freed.
+
+## 113. A call with a deadline
+
+- Section 90 closed the case of a server that has ended; a live server
+  that never answers still held its caller for good. New
+  `ipc::call_until` (and `SYS_CALL_UNTIL`, 23, the deadline in `r15`: a
+  number, no pointer) gives up when the monotonic clock reaches the
+  deadline, with a distinct error, `CapError::TimedOut` (`error::TIMED_OUT`,
+  13; `corrode_rt::Error::TimedOut`, `corrode_rt::call_until`).
+- How giving up stays clean:
+  - The waiting task sleeps with `wake_at` set to the deadline, as a
+    window's timed wait does, so the tick wakes it.
+  - A message no receiver has taken is taken back off the endpoint under
+    its lock (`withdraw`): a receiver either took it first or never sees
+    it, so no server is handed a call whose caller has gone.
+  - A message that was taken: the caller stops waiting on that call's
+    number, in the same uninterruptible step that would otherwise take an
+    answer, so an answer landing at that moment is either taken or
+    refused, never both. A late reply is refused as `Stale` by the one
+    comparison `reply` already makes, and cannot be read as the answer to
+    the caller's next call, which has another number.
+  - `wake_at` is cleared once the call is over, so it cannot wake a later
+    wait early.
+- Used where a hung driver or server would freeze the desktop first:
+  - the painter's calls to the display driver in ring 3
+    (`remote::call`, 2 s): a driver that stops answering costs frames,
+    reported once ("paint : the renderer failed"), and the desktop goes
+    on;
+  - Files' and the terminal's handshake with the runner when they start
+    a Windows program (`rt::win::run`, 5 s; "the desktop did not answer in
+    time"). The program's output was already bounded, at 10 s, by the
+    kernel's watcher.
+- Three new boot self-checks (servers that are alive and never answer):
+  "a call nobody takes times out, and is taken back", "a call taken and
+  never answered times out" (each within 50-500 ms of a 50 ms deadline),
+  and "a late answer is stale; the next call gets its own" (the server
+  answers 120 ms late and is refused `Stale`; the caller's next plain call
+  gets the server's next answer, 222, not the late 111). PASS. Without a
+  deadline each caller would wait for good and its check would FAIL at
+  its 3 s limit.
+- Found and fixed on the way (in section 103's runner): many existing
+  self-check names are long enough to run into their verdict
+  ("...minted forPASS"), and the runner looked for whitespace before
+  PASS/FAIL, so a failure in one of those would have gone unseen. It now
+  takes PASS or FAIL at the end of a line whatever comes before; over the
+  last full run that finds exactly the known failures.
+- Checked: boot-test, files-run-test, win-test; boot-test, zoom-test and
+  switcher-test under `GPU=virtio` (the painter's calls now have a
+  deadline), all PASS.
+- Known gap: only the calls named above have deadlines; others (the
+  launcher, the grants service, the store) still wait as long as their
+  server takes.
+
+## 114. The clock-against-PIT check, made to measure the right thing
+
+- The boot self-check "the monotonic clock agrees with the PIT to 1%"
+  flipped under host load (sections 92, 96). Reproduced first: `./corrode
+  clock-load-test` (new; `scripts/clock-load.sh` boots 20 times with every
+  CPU the container sees kept busy by shell loops, there being no
+  `stress` in the container) passed **16 of 20** on the old code. The one
+  1 s window read from 970,373 us to 1,016,835 us: errors both ways, from
+  a calibration taken in one 50 ms window and a check taken in one second.
+- What it should measure under virtualisation: a vCPU can be descheduled
+  at any moment, and the moment that matters is a window's end, when the
+  PIT has reached its count and nobody is running to see it. That only
+  ever makes a window look longer, never shorter. So:
+  - **calibration** (`time::init`): eleven 10 ms windows, and the fewest
+    TSC cycles any of them counted sets the rate;
+  - **the check**: fifteen 20 ms windows timed by the monotonic clock
+    against PIT channel 2, and the best (shortest) judged against 1%. The
+    log gives best, median and worst; the old one-second window is still
+    logged, for comparison, and judges nothing.
+- **Choice:** the minimum, not the median the prompt suggested. Under
+  load half the windows can be late: boot 15 below had a median of
+  20,877 us, 4% long, which a median check would have failed. The noise
+  is one-sided, so the minimum is the estimate it leaves alone.
+- Still fails on a genuinely wrong rate: a TSC rate miscalibrated 1.5%
+  high (tried, reverted) gives 19,684 us at best, 19,689 at worst: FAIL.
+  A wrong rate is wrong in every window alike, the quiet ones included.
+- Measured, under the same load: **20 of 20** pass. The best window of
+  every boot was 19,959-19,978 us (worst windows up to 22,823 us). The
+  best is about 0.17% short on this machine: the few microseconds of
+  programming the PIT are counted into each 10 ms calibration window.
+  Well inside 1%; noted rather than corrected.
+- Calibration now takes about 110 ms of boot instead of 50 ms, and the
+  check 300 ms more (it still also spends the 1 s the tick counts need).
+- Known gap: on a host loaded so hard that no window in eleven (or
+  fifteen) is quiet, the check can still flip; then every window shows it
+  in the log.
+
+## 115. Verdigris says why a program was refused: `win --why`, `win --list`
+
+- Before, a program refused for an import Verdigris lacks said "not a
+  program Verdigris runs" in the terminal and the reason only in the
+  kernel log, and only the first missing import (`Pe::bind` stops there).
+- `corrode_pe::Pe::each_unresolved` gives every import the export table
+  cannot resolve, in the program's order (host-tested: two of three
+  missing, and none for a program kernel32 serves whole).
+  `task::user::each_missing_import` runs it against kernel32's table with
+  the loader's own rule (an address inside kernel32), and
+  `task::user::each_export` lists that table: the one the loader binds
+  from, so `--list` cannot drift from what a program is given. No second,
+  hand-written list.
+- Two runner-endpoint calls, words only: `window::WIN_EXPORTS` (109) and
+  `window::WIN_MISSING` (110, for the path `RUN_TEXT` staged; nothing
+  runs). **Choice:** 109 and 110, clear of the labels another branch has
+  taken (89, 90). Found on the way: a query left the staged text in place,
+  so the next `RUN_TEXT` added a second path to it ("no such file"); a
+  `RUN_TEXT` after a query now starts new text.
+- `corrode_shell::windows::missing_report` and `exports_report` format
+  them (host-tested): every missing import as `dll!name`, DLLs lower-cased
+  as Windows matches them, grouped, sorted, counted, repeats said once,
+  under "Each one alone refuses it (Verdigris has no stubs)".
+- The terminal: `win PATH` refused for its imports prints that list;
+  `win --why PATH` prints it without running; `win --list` prints all
+  135 functions Verdigris offers. `verdigris/README.md` documents both.
+- `verdigris/c/threads.c` (written for the day there are threads) is now
+  staged at `/programs/c/threads.exe`, as a real program that is refused:
+  4 imports Verdigris does not have.
+- Checked by the new `./corrode winwhy-test` (below) and 410 host tests.
+- **No function was added to kernel32** to make anything load: the
+  refusal list is the product.
+
+## 116. A Windows program's fault says where
+
+- A Windows program that faults is stopped, as before, and nothing else
+  is; no SEH, `.pdata` still ignored. What is new is what it says:
+  - the fault handler keeps the instruction's address, CR2 and the error
+    code with the task (`task::note_fault`) before ending it;
+  - the program's watcher, which already says how it ended, first sends
+    two notes on its output: where, as `null.exe+0x2788` (the program,
+    from its image's base and extent), `kernel32.dll!Name+0x12` (the
+    export of kernel32's whose code it is in), or "outside any module",
+    with the address a page fault was about ("writing 0x0"); and the last
+    import it called if that can be known.
+- "If the loader can know it": it can when the fault is inside kernel32,
+  which runs only when the program calls it, so the function it is in is
+  the import called. Otherwise it cannot: imports are bound straight to
+  kernel32's code, so a call to one passes nothing that could keep count,
+  and the note says exactly that rather than guess.
+- The notes are a new kind of output (`log::NOTE_TEXT`, `log::NOTE`): the
+  terminal and Files show them under the program's lines and do not count
+  them among them (win-test checks "after 1 lines", and still passes).
+- New `verdigris/c/null.c` (writes through a null pointer) and
+  `verdigris/c/illegal.c` (`ud2`), staged in `/programs/c`.
+- New `./corrode winwhy-test`: in `/programs/c`, `win --list` (135
+  functions), `win --why threads.exe` and `win threads.exe` (4 missing
+  imports each time, and it is not started), then `win null.exe` ("fault
+  at null.exe+0x2788, writing 0x0", access violation) and `win
+  illegal.exe` ("fault at illegal.exe+0x2788", illegal instruction)
+  (`build/winwhy.png`). PASS; win-test, pe-test, files-run-test,
+  boot-test PASS beside it.
+- Known gap: a fault inside kernel32 is named by the nearest export below
+  it, which is right for the export's own code and wrong for a private
+  helper laid out after it.
+
+## 117. Where a person's allowlists are kept: a proposal, waiting
+
+- `verdigris/DESIGN.md` listed this as open (section 4, and PROGRESS 97).
+  The prompt asked for a proposal and a stop, not a choice:
+  `verdigris/DESIGN.md` now has "Proposal: where a person's allowlists
+  are kept" and decision 7 in "Decisions left to the person who owns
+  CorrodeOS".
+- Three options, each with what it needs from persistence and what it
+  costs: (A) a file in the vault, (B) a section of `desktop.conf`, (C) a
+  kernel-held list set from Settings, kept in a record of its own through
+  the store.
+- Recommended: C, because it does not wait for a writable root, its one
+  writer is the window server that already reads the list at `RUN`, and
+  widening a view stays the person's act in Settings or the file dialog,
+  never a file a program could write. Sealing it waits on the same key
+  question as settings in the vault (section 111).
+- Not implemented. Nothing any program sees has changed.
+
+## 118. A window is the painter's only once its surface capability exists
+
+- Found by the final run under `GPU=virtio` (churn-test, surfaces-test and
+  nodock-test FAIL; one at a time churn-test still failed): "the display
+  driver would not take surface 2: Ipc(Empty)" -- now logged, with the
+  error; before, only "the renderer cannot show window 8". The window then
+  was never managed: in nodock-test a second Alt+, started a second
+  Settings, in churn-test its `exit` went nowhere.
+- The cause: `windows::open` handed the new window to the painter (the
+  `NEW` list) before the window server had issued the painter's
+  capability to its surface. Always a race; section 105 made it a likely
+  one by printing a line (milliseconds, on serial) in between, and under
+  virtio the painter, which gives the surface to the driver by that
+  capability, won it. The software renderer reads the surface by its
+  number and never noticed.
+- Fix: `windows::open` no longer gives the window to the painter;
+  `windows::announce` does, called by the window server right after the
+  capability is issued.
+- Checked under `GPU=virtio`, one at a time: churn-test, nodock-test,
+  surfaces-test and frames-test PASS, and no "would not take surface" in
+  any log. The full suite on both GPUs is run again after it (loop state).
+
 ## Loop state
 
 Started 2026-11-21T00:03:07-06:00. Cap: 30 hours (stop by
@@ -4628,3 +5164,37 @@ after Booter -- is scripted; nothing here shows a card would accept any of it.
 page, the LIBOS arguments and `GSP_ARGUMENTS_CACHED`, the CPU sequencer, the
 wait for `GSP_INIT_DONE`, the unload path, FWSEC v2 (Turing), VBIOS reads
 other than the PROM window, and any IOMMU.
+## QoL loop state
+
+The five prompts in `docs/prompts/qol-*.md`, done on branch `qol` in a
+worktree of its own (`../CorrodeOS-qol`, cut from `motion` at 5ab9b9a),
+because other agents were building and editing in the main checkout.
+Started 2026-11-29; resumed 2026-12-05 as a self-paced loop.
+
+1. [x] qol-5, the dev loop: `test-quick`, `test-all -j N`, failures show
+   their serial tail and screenshots; housekeeping; MCP (section 103)
+2. [x] qol-2, desktop: Alt+, without the dock (104), "Terminal 2" (105),
+   the window list (106), the RTC at a fixed date (107)
+3. [x] qol-1: terminal path completion (108), the clipboard (109), `/tmp`
+   (110). [ ] settings sealed in the vault: **waiting for a decision**
+   (111)
+4. [x] qol-3: frames come back, proved (112), calls with a deadline (113),
+   the clock check under load (114)
+5. [x] qol-4: `win --why`/`--list` and refusals that list every missing
+   import (115), faults that say where (116). [ ] where allowlists are
+   kept: **proposed, waiting for a decision** (117, verdigris/DESIGN.md)
+6. [x] Found by the final run and fixed: a new window could reach the
+   painter before its surface capability existed (118)
+7. [x] The full suite on both GPUs after 118 (below)
+
+Runs recorded (`./corrode test-all`, 61 tests):
+- before 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
+  rekey-test), 2 RAN; `GPU=virtio`, one at a time: 55 PASS, 4 FAIL
+  (churn, surfaces, nodock -- section 118 -- and rekey), 2 RAN.
+- after 118: default GPU at `-j 3`: 57 PASS, 2 FAIL (vault-test,
+  rekey-test), 2 RAN; `GPU=virtio`, one at a time: 58 PASS, 1 FAIL
+  (rekey-test), 2 RAN, and no "would not take surface" in any log.
+- Host tests (`./corrode test`): 410 PASS, 0 FAIL (381 at 5ab9b9a).
+- Loop stopped: everything is done but the two decisions in 111 and 117.
+- vault-test and rekey-test fail on HEAD (5ab9b9a) too: the lock screen
+  is not up yet when the test types its wrong passcode (section 103).

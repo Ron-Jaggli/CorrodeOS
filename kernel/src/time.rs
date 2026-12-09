@@ -85,18 +85,28 @@ fn invariant_tsc() -> bool {
 /// the TSC but delays noticing that the PIT finished, which reads as a faster
 /// clock than the real one.
 pub fn init() -> Option<Clock> {
-    /// One PIT pass. Long enough that the few-microsecond error in catching
-    /// the terminal count is under a hundred parts per million.
-    const WINDOW_US: u32 = 50_000;
+    /// One PIT pass: long enough that the few microseconds it takes to
+    /// program the PIT and catch its count are a few hundred parts per
+    /// million, short enough that several fit in a boot.
+    const WINDOW_US: u32 = 10_000;
+    /// How many passes, the least disturbed of which is kept.
+    const WINDOWS: usize = 11;
 
-    let before = rdtsc();
-    pit::delay_us(WINDOW_US);
-    let after = rdtsc();
-
-    let hz = after.wrapping_sub(before) * (1_000_000 / WINDOW_US as u64);
-    if hz == 0 {
+    // Under virtualisation the vCPU can be descheduled at any moment, and
+    // the moment it matters is the end of a window: the PIT has reached its
+    // count but nobody is running to see it, so the window looks longer
+    // and the TSC too fast. That error only ever adds cycles, never takes
+    // them away, so the fewest cycles any window counted is the best
+    // estimate there is: one quiet window in eleven is enough.
+    let mut fewest = u64::MAX;
+    for _ in 0..WINDOWS {
+        fewest = fewest.min(cycles_over(WINDOW_US));
+    }
+    let hz = fewest.saturating_mul(1_000_000 / WINDOW_US as u64);
+    if fewest == u64::MAX || hz == 0 {
         return None;
     }
+    let after = rdtsc();
 
     BASE.store(after, Ordering::Relaxed);
     NS_PER_CYCLE.store((1_000_000_000u64 << 32) / hz, Ordering::Relaxed);
@@ -105,6 +115,13 @@ pub fn init() -> Option<Clock> {
         hz,
         invariant: invariant_tsc(),
     })
+}
+
+/// TSC cycles over `us` microseconds of PIT channel 2, polled.
+pub fn cycles_over(us: u32) -> u64 {
+    let before = rdtsc();
+    pit::delay_us(us);
+    rdtsc().wrapping_sub(before)
 }
 
 /// Nanoseconds since [`init`].

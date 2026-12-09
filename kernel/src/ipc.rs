@@ -210,7 +210,7 @@ pub fn send(
     message: Message,
     transfer: Option<(CapPtr, Rights)>,
 ) -> Result<(), CapError> {
-    rendezvous(endpoint, message, transfer, None)?;
+    rendezvous(endpoint, message, transfer, None, None)?;
     Ok(())
 }
 
@@ -226,9 +226,31 @@ pub fn call(
     transfer: Option<(CapPtr, Rights)>,
     reply_into: Option<CapPtr>,
 ) -> Result<Received, CapError> {
-    let answer = rendezvous(endpoint, message, transfer, Some(reply_into))?;
+    let answer = rendezvous(endpoint, message, transfer, Some(reply_into), None)?;
     // `rendezvous` always produces an answer when given a reply slot; the
     // refusal and stale paths come back as errors above.
+    answer.ok_or(CapError::Refused)
+}
+
+/// [`call`], giving up when the monotonic clock reads `deadline`
+/// nanoseconds: [`CapError::TimedOut`]. A server that is alive but never
+/// answers then holds its caller only until the deadline.
+///
+/// Giving up is clean whichever stage it comes at. A message no receiver
+/// has taken is taken back off the endpoint, so nobody receives a call
+/// whose caller has gone. One that was taken is left with its server, whose
+/// reply capability then answers nothing: the caller stops waiting on that
+/// call's number, so a late reply is refused as stale (`reply`'s one
+/// comparison) and can never be read as the answer to the caller's next
+/// call, which has another number.
+pub fn call_until(
+    endpoint: CapPtr,
+    message: Message,
+    transfer: Option<(CapPtr, Rights)>,
+    reply_into: Option<CapPtr>,
+    deadline: u64,
+) -> Result<Received, CapError> {
+    let answer = rendezvous(endpoint, message, transfer, Some(reply_into), Some(deadline))?;
     answer.ok_or(CapError::Refused)
 }
 
@@ -243,6 +265,7 @@ fn rendezvous(
     message: Message,
     transfer: Option<(CapPtr, Rights)>,
     expect_reply: Option<Option<CapPtr>>,
+    deadline: Option<u64>,
 ) -> Result<Option<Received>, CapError> {
     let me = task::current_id().ok_or(CapError::NoSuchTask)?;
     let object = endpoint_for(endpoint, Rights::WRITE)?;
@@ -293,7 +316,7 @@ fn rendezvous(
             // block here for the answer, which is why this is set before the
             // endpoint lock is dropped.
             if let Some(token) = token {
-                block_for_reply(me, token, expect_reply.flatten());
+                block_for_reply(me, token, expect_reply.flatten(), deadline);
                 // And the server is what should run next.
                 task::hand_off(receiver);
             }
@@ -315,9 +338,10 @@ fn rendezvous(
                     reply: token,
                 });
                 task.state = State::Blocked;
+                task.wake_at = deadline;
             });
             if let Some(token) = token {
-                block_for_reply(me, token, expect_reply.flatten());
+                block_for_reply(me, token, expect_reply.flatten(), deadline);
             }
             state.senders.push_back(me);
             Ok(false)
@@ -337,6 +361,9 @@ fn rendezvous(
             if taken {
                 break;
             }
+            if deadline.is_some_and(|deadline| crate::time::now_ns() >= deadline) && withdraw(ep, me) {
+                return Err(CapError::TimedOut);
+            }
             task::yield_now();
         }
         if token.is_none() {
@@ -345,18 +372,47 @@ fn rendezvous(
     }
 
     // A call: wait for the answer to land in `pending_in`.
-    await_reply(me).map(Some)
+    let answer = await_reply(me, deadline).map(Some);
+    if deadline.is_some() {
+        // Whatever ended the wait, the deadline is no longer this task's.
+        task::with_task(me, |task| task.wake_at = None);
+    }
+    answer
+}
+
+/// Take a message `me` parked on `ep` back, if no receiver has taken it
+/// yet, and stop `me` waiting: true if it was still there. Under the
+/// endpoint's lock, so a receiver either took it first or never will.
+fn withdraw(ep: &Endpoint, me: usize) -> bool {
+    x86_64::without_interrupts(|| {
+        let mut state = ep.state.lock();
+        let Some(at) = state.senders.iter().position(|sender| *sender == me) else {
+            return false;
+        };
+        state.senders.remove(at);
+        task::with_task(me, |task| {
+            // Its capability, if it carried one, goes with it.
+            task.pending_out = None;
+            task.awaiting_reply = None;
+            task.recv_slot = None;
+            task.wake_at = None;
+            task.state = State::Ready;
+        });
+        true
+    })
 }
 
 /// Mark a task as parked awaiting an answer to `token`'s call.
 ///
 /// Called with interrupts disabled, before the endpoint lock is released, so
 /// the receiver cannot be scheduled and reply before we are ready to be woken.
-fn block_for_reply(me: usize, token: ReplyToken, reply_into: Option<CapPtr>) {
+fn block_for_reply(me: usize, token: ReplyToken, reply_into: Option<CapPtr>, deadline: Option<u64>) {
     task::with_task(me, |task| {
         task.awaiting_reply = Some(token.seq);
         task.recv_slot = reply_into;
         task.state = State::Blocked;
+        // Woken at the deadline, if there is one, answered or not.
+        task.wake_at = deadline;
     });
 }
 
@@ -367,12 +423,23 @@ fn block_for_reply(me: usize, token: ReplyToken, reply_into: Option<CapPtr>) {
 /// finding the flag cleared with nothing delivered can only mean the other
 /// resolution: a receiver refused the call. Nobody is coming, and saying so
 /// beats waiting forever for a promise that was already withdrawn.
-fn await_reply(me: usize) -> Result<Received, CapError> {
+fn await_reply(me: usize, deadline: Option<u64>) -> Result<Received, CapError> {
     loop {
-        let resolved = task::with_task(me, |task| match task.pending_in.take() {
-            Some(pending) => Some(Ok(pending)),
-            None if task.awaiting_reply.is_none() => Some(Err(CapError::Refused)),
-            None => None,
+        let late = deadline.is_some_and(|deadline| crate::time::now_ns() >= deadline);
+        // One step, with interrupts off, so an answer landing now is either
+        // taken here or refused as stale: never both, never lost.
+        let resolved = x86_64::without_interrupts(|| {
+            task::with_task(me, |task| match task.pending_in.take() {
+                Some(pending) => Some(Ok(pending)),
+                None if task.awaiting_reply.is_none() => Some(Err(CapError::Refused)),
+                None if late => {
+                    task.awaiting_reply = None;
+                    task.recv_slot = None;
+                    task.state = State::Ready;
+                    Some(Err(CapError::TimedOut))
+                }
+                None => None,
+            })
         })
         .flatten();
 

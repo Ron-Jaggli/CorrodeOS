@@ -76,7 +76,12 @@ impl Look {
 
 struct Browser {
     window: Window,
+    /// What is shown: the boot medium's files with /tmp laid over them.
     fs: Fs<'static>,
+    /// The boot medium's files alone.
+    base: Fs<'static>,
+    /// /tmp's version as last read, and its bytes, which `fs` borrows.
+    tmp: Option<(u32, *mut [u8])>,
     theme: Theme,
     /// The directory shown, absolute.
     cwd: String,
@@ -152,7 +157,32 @@ fn fit(text: &str, style: Style, width: u32) -> String {
 }
 
 impl Browser {
+    /// Read /tmp again, and lay it over the files if it changed. Whether
+    /// it did.
+    fn refresh_tmp(&mut self) -> bool {
+        let Some((version, bytes)) = corrode_ui::tmp_load() else {
+            return false;
+        };
+        if self.tmp.is_some_and(|(seen, _)| seen == version) {
+            return false;
+        }
+        let bytes: &'static mut [u8] = alloc::boxed::Box::leak(bytes.into_boxed_slice());
+        let bytes: *mut [u8] = bytes;
+        // SAFETY: just leaked, and freed only below, once `fs` no longer
+        // borrows it.
+        self.fs = self.base.with_tmp(unsafe { &*bytes });
+        if let Some((_, old)) = self.tmp.replace((version, bytes)) {
+            // SAFETY: `old` came from `Box::leak` above, and the only thing
+            // that borrowed it, the `fs` built over it, was just replaced.
+            // Nothing else keeps a slice of the tree: the browser keeps
+            // paths, as Strings, and copies what it shows.
+            drop(unsafe { alloc::boxed::Box::from_raw(old) });
+        }
+        true
+    }
+
     fn open(&mut self, dir: &str) {
+        self.refresh_tmp();
         if self.cwd != dir {
             // The title bar names the folder, as Finder's does.
             corrode_ui::subtitle(if dir == "/" { "CorrodeOS" } else { name_of(dir) });
@@ -208,6 +238,8 @@ impl Browser {
         let mut output = String::new();
         let mut line = String::new();
         let mut lines = 0;
+        let mut note = String::new();
+        let mut notes: Vec<String> = Vec::new();
         let ended = corrode_rt::win::run(&format!("{path}\n"), |piece, ends| {
             line.push_str(piece);
             if ends {
@@ -219,7 +251,19 @@ impl Browser {
                 line.clear();
                 lines += 1;
             }
+        }, |piece, ends| {
+            // The kernel's notes on how it ended, after its last line:
+            // shown below it, and not counted.
+            note.push_str(piece);
+            if ends {
+                println!("{name}: {note}");
+                notes.push(core::mem::take(&mut note));
+            }
         });
+        for note in &notes {
+            output.push_str(note);
+            output.push('\n');
+        }
         output.push_str(&line);
         use corrode_rt::win::Ended;
         let note = match ended {
@@ -531,12 +575,16 @@ fn main() {
             corrode_rt::exit();
         }
     };
-    let fs = files();
+    let base = files();
     let mut places = alloc::vec![String::from("/")];
-    places.extend(fs.children("/").filter(|node| node.is_dir()).map(|node| node.path.clone()));
+    places.extend(base.children("/").filter(|node| node.is_dir()).map(|node| node.path.clone()));
+    // /tmp, in memory and shared with the terminal, as a place of its own.
+    places.push(String::from("/tmp"));
     let mut browser = Browser {
         window,
-        fs,
+        fs: base.clone(),
+        base,
+        tmp: None,
         theme: Theme::default(),
         cwd: String::new(),
         entries: Vec::new(),
@@ -568,6 +616,15 @@ fn main() {
             Event::Key {
                 key, pressed: true, ..
             } => browser.key(key),
+            // Back to Files: show /tmp as it is now, if a terminal changed it.
+            Event::Focus(true) => {
+                if !browser.refresh_tmp() || !browser.cwd.starts_with("/tmp") {
+                    continue;
+                }
+                let cwd = browser.cwd.clone();
+                let folder = if browser.is_dir(&cwd) { cwd } else { String::from("/tmp") };
+                browser.open(&folder);
+            }
             Event::Close => {
                 println!("closed");
                 corrode_rt::exit();

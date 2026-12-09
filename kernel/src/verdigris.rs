@@ -85,7 +85,8 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
             && cap::grant(id, SERVICE_VIEW_SLOT, WATCH_VIEW, cap::Rights::WRITE).is_ok()
     });
     if let (true, Some(id)) = (watching, watcher) {
-        arch::x86_64::without_interrupts(|| WATCHES.lock().push(Watch { watcher: id, program, server }));
+        let image = task::user::windows_image(exe.data);
+        arch::x86_64::without_interrupts(|| WATCHES.lock().push(Watch { watcher: id, program, server, name, image }));
     }
     // What the run has cost so far: with the earlier runs' tasks given back
     // as this one was set up, this stays level from run to run. Taken before
@@ -102,11 +103,118 @@ pub(crate) fn run_windows(from: usize, text: &str) -> ([u64; 4], Option<(cap::Ca
     ([1, 0, 0, 0], Some((SERVICE_SPARE_SLOT, cap::Rights::READ)))
 }
 
+/// `window::WIN_EXPORTS` (`missing` false) and `WIN_MISSING`: entry `which`
+/// of what kernel32 offers, or of what the program `text` names imports
+/// that kernel32 does not have, `part` 0 or 1 (see the labels). Read again
+/// for every call -- a program's import table and kernel32's exports are
+/// small -- so nothing is kept between calls.
+pub(crate) fn listed(missing: bool, text: &str, which: usize, part: u64) -> [u64; 4] {
+    const FILE_NOT_FOUND: u64 = 2;
+    const BAD_EXE_FORMAT: u64 = 193;
+    let Some(kernel32) = modules::find("kernel32") else {
+        return [u64::MAX, BAD_EXE_FORMAT, 0, 0];
+    };
+    let mut entries: alloc::vec::Vec<([u8; 16], [u8; 40])> = alloc::vec::Vec::new();
+    let mut keep = |dll: &[u8], name: &[u8]| {
+        let (mut d, mut n) = ([0u8; 16], [0u8; 40]);
+        d[..dll.len().min(16)].copy_from_slice(&dll[..dll.len().min(16)]);
+        n[..name.len().min(40)].copy_from_slice(&name[..name.len().min(40)]);
+        entries.push((d, n));
+    };
+    let found = if missing {
+        if vault::locked() {
+            return [u64::MAX, FILE_NOT_FOUND, 0, 0];
+        }
+        let path = text.split_once('\n').map_or(text, |(path, _)| path);
+        let Some((_, module)) = vault::root() else {
+            return [u64::MAX, FILE_NOT_FOUND, 0, 0];
+        };
+        let Ok(fs) = corrode_shell::fs::Fs::from_tar(module.bytes) else {
+            return [u64::MAX, FILE_NOT_FOUND, 0, 0];
+        };
+        let Some(exe) = fs.get(path).filter(|node| !node.is_dir()) else {
+            return [u64::MAX, FILE_NOT_FOUND, 0, 0];
+        };
+        task::user::each_missing_import(exe.data, kernel32.bytes, &mut keep)
+    } else {
+        task::user::each_export(kernel32.bytes, &mut keep)
+    };
+    if found.is_err() {
+        return [u64::MAX, BAD_EXE_FORMAT, 0, 0];
+    }
+    let count = entries.len() as u64;
+    let Some((dll, name)) = entries.get(which) else {
+        return [count, 0, 0, 0];
+    };
+    let word = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+    if part == 0 {
+        [count, word(dll, 0), word(dll, 8), word(name, 0)]
+    } else {
+        [word(name, 8), word(name, 16), word(name, 24), word(name, 32)]
+    }
+}
+
 /// A program the terminal ran, and the task watching it.
 struct Watch {
     watcher: usize,
     program: usize,
     server: usize,
+    /// Its file's name, and where its image lies, for saying where it
+    /// faulted.
+    name: &'static str,
+    image: Option<(u64, u64)>,
+}
+
+/// Where a Windows program faulted, as two lines: the place, as module +
+/// offset (the program, a function of kernel32's, or "outside any
+/// module") with the address a page fault was about; and the import it
+/// called last, if that can be known. It can when the fault is inside
+/// kernel32, which only runs when the program calls it. Otherwise it
+/// cannot: imports are bound straight to kernel32's code, so no call to one
+/// passes anything that could keep count.
+fn fault_lines(watch: &Watch, vector: u8, (rip, cr2, code): (u64, u64, u64)) -> [alloc::string::String; 2] {
+    use alloc::format;
+    let in_kernel32 = modules::find("kernel32").and_then(|kernel32| task::user::kernel32_function_at(kernel32.bytes, rip));
+    let place = match (watch.image.filter(|(base, end)| (*base..*end).contains(&rip)), &in_kernel32) {
+        (Some((base, _)), _) => format!("{}+{:#x}", watch.name, rip - base),
+        (None, Some((dll, name, offset))) => format!("{dll}!{name}+{offset:#x}"),
+        (None, None) if (corrode_abi::verdigris::KERNEL32_BASE..corrode_abi::verdigris::TEB).contains(&rip) => {
+            format!("kernel32.dll+{:#x}", rip - corrode_abi::verdigris::KERNEL32_BASE)
+        }
+        (None, None) => format!("{rip:#x}, outside any module"),
+    };
+    let access = match vector {
+        14 if code & 16 != 0 => format!(", running code at {cr2:#x}"),
+        14 if code & 2 != 0 => format!(", writing {cr2:#x}"),
+        14 => format!(", reading {cr2:#x}"),
+        _ => alloc::string::String::new(),
+    };
+    let last = match in_kernel32 {
+        Some((dll, name, _)) => format!("the last import it called: {dll}!{name}"),
+        None => alloc::string::String::from(
+            "the last import it called is not known: imports go straight to kernel32",
+        ),
+    };
+    [format!("fault at {place}{access}"), last]
+}
+
+/// Send a note about a program on its output: 32 bytes a message, as
+/// kernel32 sends its lines, but labelled as the kernel's (`log::NOTE`), so
+/// what reads it can show it without taking it for the program's own.
+fn send_note(text: &str) {
+    use corrode_abi::log;
+    let bytes = text.as_bytes();
+    let mut chunks = bytes.chunks(32).peekable();
+    while let Some(chunk) = chunks.next() {
+        let mut part = [0u8; 32];
+        part[..chunk.len()].copy_from_slice(chunk);
+        let label = if chunks.peek().is_some() { log::NOTE_TEXT } else { log::NOTE };
+        let mut words = [0u64; 4];
+        for (word, eight) in words.iter_mut().zip(part.chunks(8)) {
+            *word = u64::from_le_bytes(eight.try_into().unwrap_or([0; 8]));
+        }
+        let _ = ipc::send(WATCH_OUTPUT, ipc::Message { label, words }, None);
+    }
 }
 
 static WATCHES: SpinLock<alloc::vec::Vec<Watch>> = SpinLock::new(alloc::vec::Vec::new());
@@ -155,6 +263,15 @@ extern "C" fn watch_program() {
         }
         if !finished(watch.server) {
             let _ = ipc::send(WATCH_VIEW, ipc::Message { label: view::DONE, words: [0; 4] }, None);
+        }
+    }
+    // A fault: where, before the end is said, on the program's own output.
+    if let (true, Some(task::Ending::Faulted(vector)), Some(fault)) =
+        (ended, task::ending_of(watch.program), task::fault_of(watch.program))
+    {
+        for line in fault_lines(&watch, vector, fault) {
+            println!("win-watch  : {}: {line}", watch.name);
+            send_note(&line);
         }
     }
     let (how, detail) = match (ended, task::ending_of(watch.program)) {

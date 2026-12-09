@@ -57,6 +57,8 @@ pub enum Error {
     Forged,
     /// The secure core is not there to ask.
     Unavailable,
+    /// A call with a deadline ([`call_until`]) was not answered by then.
+    TimedOut,
     /// The kernel does not have that system call.
     BadSyscall,
     /// A status this runtime was built before.
@@ -79,6 +81,7 @@ impl Error {
             Error::Invalid => error::INVALID,
             Error::Forged => error::FORGED,
             Error::Unavailable => error::UNAVAILABLE,
+            Error::TimedOut => error::TIMED_OUT,
             Error::BadSyscall => abi::STATUS_BAD_SYSCALL,
             Error::Unknown(code) => code,
         }
@@ -111,6 +114,7 @@ fn check(status: u64) -> Result<()> {
         error::INVALID => Error::Invalid,
         error::FORGED => Error::Forged,
         error::UNAVAILABLE => Error::Unavailable,
+        error::TIMED_OUT => Error::TimedOut,
         abi::STATUS_BAD_SYSCALL => Error::BadSyscall,
         other => Error::Unknown(other),
     })
@@ -290,6 +294,20 @@ pub fn call(endpoint: usize, message: Message, into: Option<usize>) -> Result<Re
         ..message.args(endpoint)
     };
     let out = sys::call(abi::SYS_CALL, args);
+    check(out.rax)?;
+    Ok(Received::from_registers(&out))
+}
+
+/// [`call`], giving up when the monotonic clock ([`now_ns`]) reads
+/// `deadline`: then [`Error::TimedOut`], and an answer that comes later is
+/// dropped by the kernel, never taken for the answer to a later call.
+pub fn call_until(endpoint: usize, message: Message, into: Option<usize>, deadline: u64) -> Result<Received> {
+    let args = sys::Args {
+        r14: slot_or_none(into),
+        r15: deadline,
+        ..message.args(endpoint)
+    };
+    let out = sys::call(abi::SYS_CALL_UNTIL, args);
     check(out.rax)?;
     Ok(Received::from_registers(&out))
 }

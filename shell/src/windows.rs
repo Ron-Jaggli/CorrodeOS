@@ -12,7 +12,9 @@
 //!   closing quote follows them), and any other backslashes stay as they
 //!   are.
 
+use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// One argument, quoted if it must be.
 pub fn quoted(argument: &str) -> String {
@@ -53,6 +55,64 @@ pub fn joined<S: AsRef<str>>(arguments: &[S]) -> String {
         line.push_str(&quoted(argument.as_ref()));
     }
     line
+}
+
+/// `(dll, function)` pairs by DLL: lower-cased, as Windows matches DLL
+/// names, the DLLs and each one's functions sorted, a repeat said once.
+fn grouped(list: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (dll, name) in list {
+        let dll = dll.to_ascii_lowercase();
+        match groups.iter_mut().find(|(have, _)| *have == dll) {
+            Some((_, names)) => names.push(name.clone()),
+            None => groups.push((dll, alloc::vec![name.clone()])),
+        }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, names) in &mut groups {
+        names.sort();
+        names.dedup();
+    }
+    groups
+}
+
+/// The groups as lines: each DLL with its count, then `dll!name` for each.
+fn listed(groups: &[(String, Vec<String>)], out: &mut Vec<String>) {
+    for (dll, names) in groups {
+        out.push(format!("  {dll} ({})", names.len()));
+        for name in names {
+            out.push(format!("    {dll}!{name}"));
+        }
+    }
+}
+
+/// What `win` says of a program Verdigris refuses for its imports, or
+/// would (`win --why`): every import it does not have, as `dll!name`,
+/// grouped by DLL and sorted, with counts. Verdigris has no stubs, so every
+/// one of them blocks the program on its own.
+pub fn missing_report(path: &str, missing: &[(String, String)]) -> Vec<String> {
+    let groups = grouped(missing);
+    let count: usize = groups.iter().map(|(_, names)| names.len()).sum();
+    if count == 0 {
+        return alloc::vec![format!("win: {path}: Verdigris has every function it imports")];
+    }
+    let functions = if count == 1 { "function" } else { "functions" };
+    let mut out = alloc::vec![
+        format!("win: {path} imports {count} {functions} Verdigris does not have."),
+        String::from("Each one alone refuses it (Verdigris has no stubs):"),
+    ];
+    listed(&groups, &mut out);
+    out
+}
+
+/// What `win --list` says: every function Verdigris offers, by DLL.
+pub fn exports_report(exports: &[(String, String)]) -> Vec<String> {
+    let groups = grouped(exports);
+    let count: usize = groups.iter().map(|(_, names)| names.len()).sum();
+    let dlls = if groups.len() == 1 { "DLL" } else { "DLLs" };
+    let mut out = alloc::vec![format!("Verdigris offers {count} functions in {} {dlls}:", groups.len())];
+    listed(&groups, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -179,5 +239,56 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 2000);
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(dll, name)| (String::from(*dll), String::from(*name))).collect()
+    }
+
+    #[test]
+    fn a_refusal_lists_every_missing_import_by_dll_sorted_and_counted() {
+        let missing = pairs(&[
+            ("USER32.dll", "MessageBoxA"),
+            ("KERNEL32.dll", "Sleep"),
+            ("KERNEL32.dll", "CreateThread"),
+            ("kernel32.DLL", "Sleep"),
+        ]);
+        assert_eq!(
+            missing_report("/programs/x.exe", &missing),
+            [
+                "win: /programs/x.exe imports 3 functions Verdigris does not have.",
+                "Each one alone refuses it (Verdigris has no stubs):",
+                "  kernel32.dll (2)",
+                "    kernel32.dll!CreateThread",
+                "    kernel32.dll!Sleep",
+                "  user32.dll (1)",
+                "    user32.dll!MessageBoxA",
+            ]
+        );
+    }
+
+    #[test]
+    fn one_missing_import_and_none() {
+        assert_eq!(
+            missing_report("/a.exe", &pairs(&[("GDI32.dll", "TextOutA")]))[..2],
+            ["win: /a.exe imports 1 function Verdigris does not have.", "Each one alone refuses it (Verdigris has no stubs):"]
+        );
+        assert_eq!(missing_report("/a.exe", &[]), ["win: /a.exe: Verdigris has every function it imports"]);
+    }
+
+    #[test]
+    fn the_list_of_what_there_is() {
+        let exports = pairs(&[("kernel32.dll", "WriteFile"), ("msvcrt.dll", "printf"), ("kernel32.dll", "ExitProcess")]);
+        assert_eq!(
+            exports_report(&exports),
+            [
+                "Verdigris offers 3 functions in 2 DLLs:",
+                "  kernel32.dll (2)",
+                "    kernel32.dll!ExitProcess",
+                "    kernel32.dll!WriteFile",
+                "  msvcrt.dll (1)",
+                "    msvcrt.dll!printf",
+            ]
+        );
     }
 }

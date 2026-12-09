@@ -135,6 +135,53 @@ impl Editor {
         }
     }
 
+    /// The word the cursor is at the end of (from the space before it), and
+    /// whether it is the line's first: a command name, not an argument.
+    pub fn word(&self) -> (&str, bool) {
+        let before = &self.line[..self.cursor];
+        match before.rfind(' ') {
+            Some(space) => (&before[space + 1..], before[..space].trim().is_empty()),
+            None => (before, true),
+        }
+    }
+
+    /// Complete the word the cursor ends from `candidates`, each a whole
+    /// word that could stand there ("/etc/", "/README"). One match fills
+    /// it in, with a space after unless it ends in `/` (a folder, to go on
+    /// into). Several fill in what they share and come back, to be shown.
+    /// None changes nothing.
+    pub fn complete_word<S: AsRef<str>>(&mut self, candidates: &[S]) -> Vec<String> {
+        let word = String::from(self.word().0);
+        let matches: Vec<&str> = candidates
+            .iter()
+            .map(|candidate| candidate.as_ref())
+            .filter(|candidate| candidate.starts_with(word.as_str()))
+            .collect();
+        let Some(first) = matches.first() else {
+            return Vec::new();
+        };
+        let shared = matches.iter().fold(first.len(), |shared, name| {
+            first
+                .bytes()
+                .zip(name.bytes())
+                .take(shared)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        let mut fill = String::from(&first[word.len()..shared]);
+        if matches.len() == 1 && !first.ends_with('/') && !self.line[self.cursor..].starts_with(' ') {
+            fill.push(' ');
+        }
+        for c in fill.chars() {
+            self.insert(c);
+        }
+        if matches.len() == 1 {
+            Vec::new()
+        } else {
+            matches.into_iter().map(String::from).collect()
+        }
+    }
+
     /// Complete the first word from `names`, if the cursor is at its end.
     ///
     /// One match fills it in, with a space after. Several fill in what they
@@ -172,6 +219,25 @@ impl Editor {
         } else {
             matches
         }
+    }
+
+    /// Insert pasted text at the cursor: printable ASCII only, a line
+    /// break or tab as a space, anything else dropped, up to [`MAX`]. How
+    /// many characters went in.
+    pub fn paste(&mut self, text: &str) -> usize {
+        let mut count = 0;
+        for c in text.chars() {
+            let c = match c {
+                '\n' | '\r' | '\t' => ' ',
+                ' '..='~' => c,
+                _ => continue,
+            };
+            if self.insert(c) == Outcome::Ignored {
+                break;
+            }
+            count += 1;
+        }
+        count
     }
 
     fn go(&mut self, to: usize) -> Outcome {

@@ -43,6 +43,23 @@ From the CorrodeOS terminal: `win /programs/c/hello.exe one "two three"`,
 or `win /programs/dir/dir.exe`. In Files, select a `.exe` and press
 Return.
 
+When it will not run, `win` says why. A program that imports a function
+Verdigris does not have is refused at load, by name, and every such
+import is listed, as `dll!name`, by DLL with a count: Verdigris has no
+stubs, so each one alone refuses it.
+
+- `win --why PATH`: the same list, without running anything.
+- `win --list`: every function Verdigris has, by DLL, read from the export
+  table the loader binds imports from, so it cannot disagree with it.
+  Check a program's imports against it before building it.
+
+A program that faults is stopped, as before, and the terminal (or Files)
+shows where: `fault at null.exe+0x2788, writing 0x0` -- the program and the
+offset, or a function of kernel32's, or "outside any module" -- and the
+last import it called when that can be known (when it faulted inside
+kernel32). `/programs/c/threads.exe` (refused: no threads yet),
+`null.exe` and `illegal.exe` are there to try.
+
 ## Layout
 
 ```

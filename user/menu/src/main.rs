@@ -25,6 +25,10 @@ const WIDTH: u32 = 210;
 const PAD: i32 = 6;
 const ROW: i32 = 26;
 const RULE: i32 = 9;
+/// A listed window's icon, across.
+const ICON: i32 = 14;
+/// Windows the menu lists before it says how many more there are.
+const LISTED_MOST: usize = 10;
 const TEXT: Style = Style::px(13);
 const HEADER: Style = Style::px(13).weight(Weight::Bold);
 
@@ -45,6 +49,9 @@ enum Item {
     Quit(String),
     /// One of the app's windows: its title, which one, and what it says.
     Window(String, usize, String),
+    /// One of every open window, from the desktop's list: its id, what
+    /// its title bar says, its tile's colour, in front, minimized.
+    Open(u64, String, u32, bool, bool),
 }
 
 impl Item {
@@ -87,7 +94,7 @@ fn items() -> Vec<Item> {
         }
         return items;
     }
-    alloc::vec![
+    let mut items = alloc::vec![
         Item::Start("New Terminal", launcher::TERMINAL),
         Item::Start("Open Files", launcher::FILES),
         Item::Rule,
@@ -97,7 +104,23 @@ fn items() -> Vec<Item> {
         Item::Start("Settings...", launcher::SETTINGS),
         Item::Start("Lock Screen", launcher::LOCK),
         Item::Start("About CorrodeOS", launcher::ABOUT),
-    ]
+    ];
+    // Then every open window, as Alt+Tab orders them: what macOS's Window
+    // menu lists. Last, so the items above keep their places (and Down
+    // from nothing is still New Terminal); none when nothing is open.
+    let open = corrode_ui::open_windows();
+    if !open.is_empty() {
+        items.push(Item::Rule);
+        items.push(Item::Header(String::from("Windows")));
+        let more = open.len().saturating_sub(LISTED_MOST);
+        for window in open.into_iter().take(LISTED_MOST) {
+            items.push(Item::Open(window.id, window.caption, window.color, window.front, window.minimized));
+        }
+        if more > 0 {
+            items.push(Item::Header(alloc::format!("and {more} more (Alt+Tab)")));
+        }
+    }
+    items
 }
 
 fn height(items: &[Item]) -> u32 {
@@ -131,6 +154,7 @@ fn label(item: &Item, theme: &Theme) -> String {
         Item::Quit(name) => return alloc::format!("Quit {name}"),
         Item::Window(name, _, subtitle) if subtitle.is_empty() => name,
         Item::Window(_, _, subtitle) => subtitle,
+        Item::Open(_, caption, ..) => caption,
     })
 }
 
@@ -155,6 +179,20 @@ fn draw(window: &mut Window, items: &[Item], theme: &Theme, lit: Option<usize>) 
         };
         let style = if matches!(item, Item::Header(_)) { HEADER } else { TEXT };
         let y = top + (ROW - line_height(style) as i32) / 2;
+        if let Item::Open(_, _, tile, front, minimized) = item {
+            // Its icon: the dock tile's colour, small; a minimized one
+            // dimmed, as the dock shows it; the one in front marked with a
+            // dot. (An Rgb's top byte is how clear it is.)
+            let dim = |c: Rgb| if *minimized && lit != Some(index) { c & 0x00ff_ffff | 0x8000_0000 } else { c };
+            // A faint rim first, so a dark tile (Terminal's) shows on dark glass.
+            window.rounded(PAD + 9, top + (ROW - ICON) / 2 - 1, ICON as u32 + 2, ICON as u32 + 2, 5, dim(rule));
+            window.rounded(PAD + 10, top + (ROW - ICON) / 2, ICON as u32, ICON as u32, 4, dim(*tile & 0x00ff_ffff));
+            window.text(PAD + 18 + ICON, y, &label(item, theme), style, dim(color));
+            if *front {
+                window.rounded(WIDTH as i32 - PAD - 16, top + ROW / 2 - 3, 6, 6, 3, color);
+            }
+            continue;
+        }
         window.text(PAD + 10, y, &label(item, theme), style, color);
     }
     window.commit_all();
@@ -191,6 +229,9 @@ fn pick(items: &[Item], index: usize, theme: &Theme) -> ! {
             println!("asked {} window(s) to close", corrode_ui::quit(name));
         }
         Item::Window(name, which, _) => corrode_ui::raise(name, *which),
+        Item::Open(id, ..) => {
+            corrode_ui::raise_window(*id);
+        }
         Item::Rule | Item::Header(_) => {}
     }
     corrode_rt::exit();

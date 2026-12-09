@@ -73,7 +73,7 @@ const COMMANDS: [About; 19] = [
     ("notify", "TEXT", "show TEXT as a notification"),
     ("quit", "APP", "try to close APP's windows (the terminal may not)"),
     ("seal", "", "try to seal with the secure core (the terminal may not)"),
-    ("win", "PATH [ARGS]", "run a Windows program; it sees its own folder alone"),
+    ("win", "PATH [ARGS] | --why PATH | --list", "run a Windows program; it sees its own folder alone"),
     ("grant", "COMMAND", "ask for what COMMAND needs, then run it"),
     ("revoke", "[ps|kill|lspci|dmesg]", "give back what grant gave"),
     ("ps", "", "the running tasks (after grant ps)"),
@@ -211,8 +211,20 @@ impl Terminal {
             }
             Outcome::ClearScreen => self.lines.clear(),
             Outcome::Complete => {
-                let names = self.shell.names(&System::new(&[], "/"));
-                let choices = self.editor.complete(&names);
+                // A command's name first; anything after it, or anything
+                // with a slash, is a path in this terminal's files.
+                let (word, first) = self.editor.word();
+                let choices = if first && !word.contains('/') {
+                    let names = self.shell.names(&System::new(&[], "/"));
+                    self.editor.complete(&names).into_iter().map(String::from).collect()
+                } else {
+                    let tmp = corrode_ui::tmp_load();
+                    let candidates = match &tmp {
+                        Some((_, bytes)) => self.shell.complete_path(word, &self.fs.with_tmp(bytes)),
+                        None => self.shell.complete_path(word, &self.fs),
+                    };
+                    self.editor.complete_word(&candidates)
+                };
                 if !choices.is_empty() {
                     self.say(&choices.join("  "), QUIET);
                 }
@@ -287,6 +299,15 @@ impl<'a> System<'a> {
 impl Host for System<'_> {
     fn commands(&self) -> &[About] {
         &COMMANDS
+    }
+
+    // /tmp is the kernel's, shared with Files and every other terminal.
+    fn tmp_load(&mut self) -> Option<(u32, Vec<u8>)> {
+        corrode_ui::tmp_load()
+    }
+
+    fn tmp_store(&mut self, version: u32, bytes: &[u8]) -> Result<u32, bool> {
+        corrode_ui::tmp_store(version, bytes)
     }
 
     fn run(&mut self, args: &[String], _input: &str, out: &mut Output) -> Option<i32> {
@@ -403,11 +424,19 @@ impl Host for System<'_> {
                 }
                 1
             }
-            "win" => match rest.first() {
+            "win" => match rest.first().map(String::as_str) {
                 None => {
                     out.error("win: which program");
                     1
                 }
+                Some("--list") => win_list(out),
+                Some("--why") => match rest.get(1) {
+                    Some(path) => win_why(&corrode_shell::fs::resolve(self.cwd, path), out),
+                    None => {
+                        out.error("win: --why which program");
+                        1
+                    }
+                },
                 Some(path) => win(&corrode_shell::fs::resolve(self.cwd, path), &rest[1..], out),
             },
             "grant" => grant(rest, out),
@@ -848,6 +877,19 @@ fn main() {
                 modifiers,
             } => terminal.key(Key(key), text, modifiers),
             Event::Focus(focused) => terminal.focused = focused,
+            // Alt+C copies the line being typed; Alt+V types the clipboard
+            // into it.
+            Event::Copy => {
+                let line = String::from(terminal.editor.line());
+                let taken = corrode_ui::clipboard_put(&line);
+                println!("copied {} bytes{}", line.len(), if taken { "" } else { " (not taken)" });
+                continue;
+            }
+            Event::Paste => {
+                let text = corrode_ui::clipboard_get();
+                let count = terminal.editor.paste(&text);
+                println!("pasted {count} characters");
+            }
             // Toward the person scrolls down, toward the newest.
             Event::Scroll { notches, .. } => terminal.scroll(-notches as i64 * 3),
             Event::Close => close(),
@@ -869,6 +911,40 @@ fn main() {
 /// folder alone, and hands this terminal the endpoint its output goes to;
 /// the kernel says when it has ended, however it ended. One still
 /// running after ten seconds is stopped.
+/// `win --list`: every function Verdigris offers, by DLL.
+fn win_list(out: &mut Output) -> i32 {
+    let mut exports = Vec::new();
+    match corrode_rt::win::each_export(|dll, name| exports.push((String::from(dll), String::from(name)))) {
+        Ok(()) => {
+            println!("win --list: {} functions", exports.len());
+            for line in corrode_shell::windows::exports_report(&exports) {
+                out.line(&line);
+            }
+            0
+        }
+        Err(error) => {
+            out.error(&format!("win --list: {}", error.why()));
+            1
+        }
+    }
+}
+
+/// `win --why PATH`: every import of the program Verdigris does not have.
+/// Nothing runs.
+fn win_why(path: &str, out: &mut Output) -> i32 {
+    let mut missing = Vec::new();
+    let found = corrode_rt::win::each_missing(path, |dll, name| missing.push((String::from(dll), String::from(name))));
+    if let Err(error) = found {
+        out.error(&format!("win: {path}: {}", error.why()));
+        return 1;
+    }
+    println!("win: {path}: {} imports Verdigris does not have", missing.len());
+    for line in corrode_shell::windows::missing_report(path, &missing) {
+        out.line(&line);
+    }
+    i32::from(!missing.is_empty())
+}
+
 fn win(path: &str, args: &[String], out: &mut Output) -> i32 {
     use corrode_rt::win::{self, Ended, NotStarted};
 
@@ -878,6 +954,8 @@ fn win(path: &str, args: &[String], out: &mut Output) -> i32 {
     let name = corrode_shell::fs::name_of(path);
     let mut line = String::new();
     let mut lines = 0;
+    let mut note = String::new();
+    let mut notes: Vec<String> = Vec::new();
     let ended = win::run(&text, |piece, ends| {
         line.push_str(piece);
         if ends {
@@ -886,9 +964,35 @@ fn win(path: &str, args: &[String], out: &mut Output) -> i32 {
             line.clear();
             lines += 1;
         }
+    }, |piece, ends| {
+        // The kernel's notes come after the program's last line: kept, then
+        // shown below it, and not counted among its lines.
+        note.push_str(piece);
+        if ends {
+            println!("win: {name}: {note}");
+            notes.push(core::mem::take(&mut note));
+        }
     });
+    for note in &notes {
+        out.line(note);
+    }
     let ended = match ended {
         Ok(ended) => ended,
+        // Not a program Verdigris runs: say why, if it is its imports.
+        Err(NotStarted::Refused(193)) => {
+            println!("win: {path}: {}", NotStarted::Refused(193).why());
+            let mut missing = Vec::new();
+            let _ = win::each_missing(path, |dll, name| missing.push((String::from(dll), String::from(name))));
+            if missing.is_empty() {
+                out.error(&format!("win: {path}: {}", NotStarted::Refused(193).why()));
+            } else {
+                println!("win: {path}: {} imports Verdigris does not have", missing.len());
+                for line in corrode_shell::windows::missing_report(path, &missing) {
+                    out.error(&line);
+                }
+            }
+            return 1;
+        }
         Err(error @ NotStarted::Refused(_)) => {
             println!("win: {path}: {}", error.why());
             out.error(&format!("win: {path}: {}", error.why()));

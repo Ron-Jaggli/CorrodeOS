@@ -145,6 +145,9 @@ Then:
 ./corrode rekey-test  # change the passcode in Settings; the next boot takes only the new one
 ./corrode check       # cargo check
 ./corrode test        # render, text, gfx, pci, elf, virtio, nv, input, heap, line and shell unit tests, on the build host
+./corrode test-quick  # only the boot tests for what changed (scripts/tests.tbl); SINCE=ref for a range
+./corrode test-all -j 4 # every test, four boot tests at a time; PASS/FAIL per test, a failure's serial tail
+./corrode clock-load-test # boot 20 times with every CPU busy: how often the clock self-check passes
 ./corrode specimen    # draw a sheet of the typeface to build/specimen.png
 ./corrode shell       # drop into the build container
 ```
@@ -283,11 +286,19 @@ Shortcuts use Alt where macOS uses Cmd:
 | **Alt+Space** | Search apps and files: type, Up/Down, Return opens an app or shows a file in Files, Escape closes |
 | **Alt+Q**, **Alt+W**, **Alt+F4** | Close the window in front |
 | **Alt+M** / **Alt+Z** | Minimize / zoom the window in front |
-| **Alt+,** | Settings |
+| **Alt+,** | Settings (started even with the dock off) |
+| **Alt+C** / **Alt+V** | Copy / paste: the terminal copies its input line and pastes into it; a passcode field takes a paste but never copies. One piece of text, up to 1 KiB, gone at shutdown |
 | **Alt+L** | Lock the screen |
 | **Alt+Left** / **Alt+Right** / **Alt+Up** | Snap the window in front to the left or right half, or fill the screen |
 | **Alt+Down** | Put a snapped or zoomed window back |
 | **Alt+D** | Show the desktop: every window away, and again to bring them back |
+| **Tab** (terminal) | Complete a command's name, or a path: a folder with `/`, a file with a space |
+| **/tmp** (terminal, Files) | The one writable folder: `mkdir`, `touch`, `cp`, `mv`, `rm` work there and nowhere else. In memory, up to 64 KiB, gone at reboot |
+
+**The desktop menu** (right-click the desktop) ends with every open window,
+in Alt+Tab's order: click one, or Up/Down and Return, to bring it forward.
+A second window with the same title is shown as "Terminal 2", and keeps
+that number until it closes.
 
 **Windows.** Drag a title bar to move a window, and its edges or corners
 to resize it. Drag it to the left or right edge of the screen to snap it to
@@ -579,7 +590,13 @@ manager that focuses, raises and drags windows, and two programs -- a panel
 with a launcher button and a clock, and a terminal -- that ask for their own
 windows and memory. See "The desktop" below.
 
-Not yet: migrating a task between CPUs, reclaiming frames and stacks.
+A finished program's frames and page tables are given back, and its kernel
+stack and its windows' surfaces go to the next program that needs them
+(`./corrode frames-test`: thirty windows opened and closed, and the free
+frames come back to the same count).
+
+Not yet: migrating a task between CPUs; freeing kernel stacks and surfaces
+outright rather than reusing them, which needs a TLB shootdown.
 
 ### Motion
 

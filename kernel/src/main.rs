@@ -17,6 +17,8 @@ mod device;
 mod dock;
 mod rtc;
 mod banner;
+mod clipboard;
+mod tmpfs;
 mod context;
 mod notify;
 mod spotlight;
@@ -247,6 +249,7 @@ pub extern "C" fn kmain() -> ! {
     verdigris::checks();
     orphan_checks();
     thread_space_checks();
+    timeout_checks();
     #[cfg(not(feature = "user-test"))]
     {
         device_checks();
@@ -2167,6 +2170,9 @@ fn serve(serves: Serves) {
 
     // `window::RUN_TEXT` so far: whose, and what.
     let mut run_text: Option<(usize, alloc::string::String)> = None;
+    // Set once a `WIN_MISSING` has read the text: the next `RUN_TEXT` starts
+    // new text rather than adding to a path that was only asked about.
+    let mut run_text_read = false;
     loop {
         let Ok(received) = ipc::recv(SERVICE_ENDPOINT_SLOT, None, Some(SERVICE_REPLY_SLOT)) else {
             return;
@@ -2246,6 +2252,9 @@ fn serve(serves: Serves) {
             // Collected for the `RUN` after it, on the runner's endpoint
             // alone: anywhere else nothing is kept, so no other program can
             // spoil a run between its text and its `RUN`.
+            if core::mem::take(&mut run_text_read) {
+                run_text = None;
+            }
             if runner && run_text.as_ref().is_none_or(|(from, _)| *from != received.from) {
                 run_text = Some((received.from, alloc::string::String::new()));
             }
@@ -2262,6 +2271,21 @@ fn serve(serves: Serves) {
             let _ = ipc::reply(SERVICE_REPLY_SLOT, answer, None);
             continue;
         }
+        if matches!(received.message.label, window::WIN_EXPORTS | window::WIN_MISSING) {
+            let label = received.message.label;
+            let (which, part) = ((words[0] >> 1) as usize, words[0] & 1);
+            if label == window::WIN_MISSING {
+                run_text_read = true;
+            }
+            let staged = run_text.as_ref().filter(|(from, _)| *from == received.from).map(|(_, text)| text.as_str());
+            let answer = if !runner {
+                [u64::MAX, 5, 0, 0]
+            } else {
+                verdigris::listed(label == window::WIN_MISSING, staged.unwrap_or(""), which, part)
+            };
+            let _ = ipc::reply(SERVICE_REPLY_SLOT, ipc::Message { label, words: answer }, None);
+            continue;
+        }
         if received.message.label == window::RUN && !runner {
             println!(
                 "desktop    : refused to run a program for task {}: it holds no runner capability",
@@ -2272,6 +2296,7 @@ fn serve(serves: Serves) {
             continue;
         }
         if received.message.label == window::RUN {
+            run_text_read = false;
             let text = run_text.take().filter(|(from, _)| *from == received.from).map(|(_, text)| text);
             let (answer, transfer) = verdigris::run_windows(received.from, text.as_deref().unwrap_or(""));
             let _ = ipc::reply(SERVICE_REPLY_SLOT, ipc::Message { label: window::RUN, words: answer }, transfer);
@@ -2301,6 +2326,46 @@ fn serve(serves: Serves) {
             );
             continue;
         }
+        // The desktop menu's list of every window, and picking one.
+        if received.message.label == window::WINDOWS || received.message.label == window::RAISE_WINDOW {
+            let answer = if received.message.label == window::WINDOWS {
+                match (context::listed(words[0] as usize), words[1]) {
+                    ((count, Some(listed)), 0) => [
+                        count as u64,
+                        listed.window as u64,
+                        (listed.front as u64 * window::LISTED_FRONT)
+                            | (listed.minimized as u64 * window::LISTED_MINIMIZED)
+                            | (listed.color as u64) << 8,
+                        0,
+                    ],
+                    ((_, Some(listed)), _) => {
+                        let mut text = [0u8; 32];
+                        for (slot, byte) in text.iter_mut().zip(windows::caption(listed.window).bytes()) {
+                            *slot = byte;
+                        }
+                        let word = |at: usize| u64::from_le_bytes(text[at..at + 8].try_into().unwrap_or([0; 8]));
+                        [word(0), word(8), word(16), word(24)]
+                    }
+                    ((count, None), _) => [count as u64, 0, 0, 0],
+                }
+            } else {
+                let window = words[0] as usize;
+                let raised = context::is_listed(window) && windows::raise(window);
+                if raised {
+                    println!("desktop    : the menu brought window {window} forward");
+                }
+                [raised as u64, 0, 0, 0]
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
         // A dock icon's menu, listing its app's windows or picking one.
         if received.message.label == window::LIST || received.message.label == window::RAISE {
             let answer = if received.message.label == window::LIST {
@@ -2320,6 +2385,74 @@ fn serve(serves: Serves) {
             continue;
         }
         // A program naming what its windows show, after their title.
+        // /tmp, from any program with a window.
+        if matches!(received.message.label, window::TMP_GET | window::TMP_PUT | window::TMP_COMMIT) {
+            let answer = match received.message.label {
+                window::TMP_GET => {
+                    let (version, len, part) = tmpfs::get(words[0] as usize);
+                    let word = |at: usize| u64::from_le_bytes(part[at..at + 8].try_into().unwrap_or([0; 8]));
+                    [(version as u64) << 32 | len as u64, word(0), word(8), word(16)]
+                }
+                window::TMP_PUT => {
+                    let offset = (words[0] & 0xffff_ffff) as usize;
+                    let len = ((words[0] >> 32) as usize).min(24);
+                    let mut bytes = [0u8; 24];
+                    for (chunk, word) in bytes.chunks_mut(8).zip(&words[1..]) {
+                        chunk.copy_from_slice(&word.to_le_bytes());
+                    }
+                    [tmpfs::put(received.from, offset, &bytes[..len]) as u64, 0, 0, 0]
+                }
+                _ => {
+                    let (ok, version) = tmpfs::commit(received.from, words[0] as u32, words[1] as usize);
+                    if ok {
+                        println!("tmp        : task {} wrote /tmp, {} bytes, version {version}", received.from, words[1]);
+                    }
+                    [ok as u64, version as u64, 0, 0]
+                }
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
+        // The clipboard, from any program with a window.
+        if received.message.label == window::CLIP_PUT || received.message.label == window::CLIP_GET {
+            let answer = if received.message.label == window::CLIP_PUT {
+                let offset = (words[0] & 0xffff_ffff) as usize;
+                let len = ((words[0] >> 32) as usize).min(24);
+                let mut bytes = [0u8; 24];
+                for (chunk, word) in bytes.chunks_mut(8).zip(&words[1..]) {
+                    chunk.copy_from_slice(&word.to_le_bytes());
+                }
+                let (taken, total) = clipboard::put(received.from, offset, &bytes[..len]);
+                if taken && len < 24 {
+                    // The last part: say how much, never what.
+                    println!("clipboard  : holds {total} bytes from task {}", received.from);
+                }
+                [taken as u64, total as u64, 0, 0]
+            } else {
+                let (total, part) = clipboard::get(words[0] as usize);
+                if words[0] == 0 {
+                    println!("clipboard  : task {} took {total} bytes", received.from);
+                }
+                let word = |at: usize| u64::from_le_bytes(part[at..at + 8].try_into().unwrap_or([0; 8]));
+                [total as u64, word(0), word(8), word(16)]
+            };
+            let _ = ipc::reply(
+                SERVICE_REPLY_SLOT,
+                ipc::Message {
+                    label: received.message.label,
+                    words: answer,
+                },
+                None,
+            );
+            continue;
+        }
         if received.message.label == window::SUBTITLE {
             let count = windows::set_subtitle(received.from, [words[0], words[1], words[2]]);
             let _ = ipc::reply(
@@ -2412,13 +2545,17 @@ fn serve(serves: Serves) {
         let Some((surface, width, height, _)) = windows::shape(index) else {
             continue;
         };
-        let issued = cap::issue_to(
+        let shown = cap::issue_to(
             0,
             WINDOW_SURFACES + surface,
             cap::Object::Surface(surface),
             cap::Rights::ALL,
         )
-        .is_ok()
+        .is_ok();
+        // Only now, with the painter's capability in place, is the window
+        // the painter's to show.
+        windows::announce(index);
+        let issued = shown
             && cap::issue(
                 SERVICE_SPARE_SLOT,
                 cap::Object::Window(index),
@@ -3231,6 +3368,125 @@ fn orphan_checks() {
         }
         check("ipc", name, handed && ORPHAN_CALLS[which].load(core::sync::atomic::Ordering::SeqCst) == 1);
     }
+}
+
+/// How each timeout check's caller came back, as [`timeout_checks`] reads
+/// it: 0 not yet, then 1 + what it saw.
+static TIMEOUT_SEEN: [core::sync::atomic::AtomicU64; 3] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+/// What the late server's reply to the call that timed out came back as:
+/// 0 not yet, 1 refused as stale, 2 anything else.
+static TIMEOUT_LATE_REPLY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Set when the checks are over: the servers that never answer then end.
+static TIMEOUT_OVER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// What a caller saw: a timeout (1), an answer labelled 222 (2), anything
+/// else (3).
+const SAW_TIMEOUT: u64 = 1;
+const SAW_FRESH: u64 = 2;
+const SAW_OTHER: u64 = 3;
+
+/// A live server that never answers holds its caller only until the
+/// deadline of `ipc::call_until`: one that never takes the call, one that
+/// takes it and sleeps, and one that answers too late -- whose late answer
+/// must be refused as stale and never read as the answer to the caller's
+/// next call.
+fn timeout_checks() {
+    use core::sync::atomic::Ordering::SeqCst;
+    const MS: u64 = 1_000_000;
+    fn nap(ms: u64) {
+        if task::sleep_until(time::now_ns() + ms * MS) {
+            task::yield_now();
+        }
+    }
+    fn until_over() {
+        while !TIMEOUT_OVER.load(SeqCst) {
+            nap(10);
+        }
+    }
+    extern "C" fn never_takes() {
+        until_over();
+    }
+    extern "C" fn takes_and_sleeps() {
+        let _ = ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY));
+        until_over();
+    }
+    extern "C" fn answers_late() {
+        if ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY)).is_err() {
+            return;
+        }
+        // Past the caller's 50 ms.
+        nap(120);
+        let late = ipc::reply(ORPHAN_REPLY, ipc::Message { label: 111, words: [0; 4] }, None);
+        TIMEOUT_LATE_REPLY.store(if late == Err(cap::CapError::Stale) { 1 } else { 2 }, SeqCst);
+        let _ = cap::delete(ORPHAN_REPLY);
+        // The caller's next call: answered at once.
+        if ipc::recv(ORPHAN_SLOT, None, Some(ORPHAN_REPLY)).is_ok() {
+            let _ = ipc::reply(ORPHAN_REPLY, ipc::Message { label: 222, words: [0; 4] }, None);
+        }
+    }
+    fn saw(answer: Result<ipc::Received, cap::CapError>) -> u64 {
+        match answer {
+            Err(cap::CapError::TimedOut) => SAW_TIMEOUT,
+            Ok(answer) if answer.message.label == 222 => SAW_FRESH,
+            _ => SAW_OTHER,
+        }
+    }
+    fn caller(which: usize) {
+        let asked = time::now_ns();
+        let first = saw(ipc::call_until(ORPHAN_SLOT, ipc::Message::EMPTY, None, None, asked + 50 * MS));
+        let waited = time::now_ns() - asked;
+        // Timed out, and not long after the deadline: a tick or so.
+        let first = if first == SAW_TIMEOUT && !(50 * MS..500 * MS).contains(&waited) { SAW_OTHER } else { first };
+        if which < 2 {
+            TIMEOUT_SEEN[which].store(1 + first, SeqCst);
+            return;
+        }
+        // The late server: wait out its late reply, then call again.
+        while TIMEOUT_LATE_REPLY.load(SeqCst) == 0 && time::now_ns() < asked + 2_000 * MS {
+            nap(10);
+        }
+        let second = saw(ipc::call(ORPHAN_SLOT, ipc::Message::EMPTY, None, None));
+        TIMEOUT_SEEN[2].store(1 + if first == SAW_TIMEOUT { second } else { SAW_OTHER }, SeqCst);
+    }
+    extern "C" fn calls_0() {
+        caller(0);
+    }
+    extern "C" fn calls_1() {
+        caller(1);
+    }
+    extern "C" fn calls_2() {
+        caller(2);
+    }
+    let cases: [(&str, extern "C" fn(), extern "C" fn(), u64); 3] = [
+        ("a call nobody takes times out, and is taken back", never_takes, calls_0, SAW_TIMEOUT),
+        ("a call taken and never answered times out", takes_and_sleeps, calls_1, SAW_TIMEOUT),
+        ("a late answer is stale; the next call gets its own", answers_late, calls_2, SAW_FRESH),
+    ];
+    let mut servers = alloc::vec::Vec::new();
+    for (which, (name, server, client, want)) in cases.into_iter().enumerate() {
+        let (server, client) = (task::spawn("ipc-slow", server), task::spawn("ipc-caller", client));
+        let (Some(server), Some(client)) = (server, client) else {
+            check("ipc", name, false);
+            continue;
+        };
+        let handed = cap::issue(ORPHAN_ENDPOINT, cap::Object::Endpoint(ipc::Endpoint::new()), cap::Rights::ALL).is_ok()
+            && cap::grant(server, ORPHAN_ENDPOINT, ORPHAN_SLOT, cap::Rights::READ).is_ok()
+            && cap::grant(client, ORPHAN_ENDPOINT, ORPHAN_SLOT, cap::Rights::WRITE).is_ok();
+        let _ = cap::delete(ORPHAN_ENDPOINT);
+        start_all(&[Some(server), Some(client)]);
+        servers.push(server);
+        let deadline = time::now_ns() + 3_000 * MS;
+        while TIMEOUT_SEEN[which].load(SeqCst) == 0 && time::now_ns() < deadline {
+            nap(10);
+        }
+        let late_ok = which < 2 || TIMEOUT_LATE_REPLY.load(SeqCst) == 1;
+        check("ipc", name, handed && late_ok && TIMEOUT_SEEN[which].load(SeqCst) == 1 + want);
+    }
+    // Let the servers that never answer end, so they can be reaped.
+    TIMEOUT_OVER.store(true, SeqCst);
 }
 
 /// Bootstrap's capability to the test blob, and the endpoint its reader
@@ -4126,13 +4382,31 @@ fn timer_check() {
         lapic_ticks, pit_ticks, TICK_HZ
     );
 
-    // The monotonic clock was calibrated over 50 ms; this is a different,
-    // longer window, so it checks the calibration rather than repeating it.
-    println!("clock check: 1.00s wall -> {clock_us} us by the monotonic clock");
+    println!("clock check: 1.00s wall -> {clock_us} us by the monotonic clock (one window, for the log)");
+
+    // The check itself: fifteen windows of 20 ms, each timed by the
+    // monotonic clock against PIT channel 2, and the least disturbed one
+    // judged. Under virtualisation a window can only look longer than it
+    // was (the vCPU was not running when the PIT reached its count; see
+    // `time::init`), never shorter, so the shortest is the truest. A TSC
+    // whose rate was measured wrong is wrong in every window alike, and
+    // fails all the same: 1% fast or slow is 1% in the best window too.
+    const SAMPLE_US: u32 = 20_000;
+    let mut samples = [0u64; 15];
+    for sample in samples.iter_mut() {
+        let before = time::now_ns();
+        pit::delay_us(SAMPLE_US);
+        *sample = (time::now_ns() - before) / 1000;
+    }
+    samples.sort_unstable();
+    let (best, median, worst) = (samples[0], samples[samples.len() / 2], samples[samples.len() - 1]);
+    println!(
+        "clock check: 20 ms of PIT, 15 times -> {best} us at best, {median} median, {worst} at worst"
+    );
     check(
         "clock check",
         "the monotonic clock agrees with the PIT to 1%",
-        clock_us.abs_diff(1_000_000) <= 10_000,
+        best.abs_diff(SAMPLE_US as u64) * 100 <= SAMPLE_US as u64,
     );
 }
 
@@ -4226,7 +4500,13 @@ impl Screen {
                 // they overlap nothing. The mapping is never removed.
                 unsafe { renderer.attach_surface(index as u32, base, width, height) }.is_ok()
             }
-            Screen::Remote(renderer) => renderer.attach_surface(slot, index as u32).is_ok(),
+            Screen::Remote(renderer) => match renderer.attach_surface(slot, index as u32) {
+                Ok(()) => true,
+                Err(error) => {
+                    println!("desktop    : the display driver would not take surface {index}: {error:?}");
+                    false
+                }
+            },
         }
     }
 

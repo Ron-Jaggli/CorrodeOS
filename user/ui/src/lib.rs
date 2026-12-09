@@ -93,6 +93,10 @@ pub enum Event {
     Notified,
     /// To a popover: the pointer is at x, y on it; -1, -1 when it leaves.
     Hover { x: i32, y: i32 },
+    /// Alt+C: copy what this program would copy, with [`clipboard_put`].
+    Copy,
+    /// Alt+V: insert [`clipboard_get`] where the person is typing.
+    Paste,
     /// The deadline came before anything else did.
     Timeout,
 }
@@ -295,6 +299,8 @@ impl Window {
                 y: words[2] as i64 as i32,
             },
             window::NOTIFIED => Event::Notified,
+            window::COPY => Event::Copy,
+            window::PASTE => Event::Paste,
             window::REVEAL => {
                 let mut path = [0u8; 32];
                 for (chunk, word) in path.chunks_mut(8).zip(words) {
@@ -468,6 +474,160 @@ pub fn raise(title: &str, which: usize) {
         Message::new(window::RAISE, [u64::from_le_bytes(word), which as u64, 0, 0]),
         None,
     );
+}
+
+/// Put `text` on the clipboard, up to [`window::CLIP_MOST`] bytes of it.
+/// Whether all of it was taken.
+pub fn clipboard_put(text: &str) -> bool {
+    let bytes = &text.as_bytes()[..text.len().min(window::CLIP_MOST)];
+    // At least one part, so empty text clears the clipboard; a last part
+    // shorter than 24 bytes says the text is complete.
+    let mut offset = 0;
+    loop {
+        let part = &bytes[offset..(offset + 24).min(bytes.len())];
+        let mut padded = [0u8; 24];
+        padded[..part.len()].copy_from_slice(part);
+        let word = |at: usize| u64::from_le_bytes(padded[at..at + 8].try_into().unwrap_or([0; 8]));
+        let words = [offset as u64 | (part.len() as u64) << 32, word(0), word(8), word(16)];
+        let taken = corrode_rt::call(app::WINDOWS, Message::new(window::CLIP_PUT, words), None)
+            .is_ok_and(|answer| answer.message.words[0] == 1);
+        if !taken {
+            return false;
+        }
+        offset += part.len();
+        if part.len() < 24 {
+            return offset == bytes.len();
+        }
+    }
+}
+
+/// What the clipboard holds.
+pub fn clipboard_get() -> alloc::string::String {
+    let mut text = alloc::vec::Vec::new();
+    loop {
+        let Ok(answer) = corrode_rt::call(app::WINDOWS, Message::new(window::CLIP_GET, [text.len() as u64, 0, 0, 0]), None)
+        else {
+            break;
+        };
+        let words = answer.message.words;
+        let total = (words[0] as usize).min(window::CLIP_MOST);
+        let part: alloc::vec::Vec<u8> = words[1..].iter().flat_map(|word| word.to_le_bytes()).collect();
+        let want = (total - text.len().min(total)).min(24);
+        text.extend_from_slice(&part[..want]);
+        if want == 0 || text.len() >= total {
+            break;
+        }
+    }
+    alloc::string::String::from_utf8_lossy(&text).into_owned()
+}
+
+/// `/tmp` as the kernel keeps it: its version and its archive. `None` if
+/// it could not be read.
+pub fn tmp_load() -> Option<(u32, alloc::vec::Vec<u8>)> {
+    let mut bytes = alloc::vec::Vec::new();
+    let mut version = None;
+    loop {
+        let answer = corrode_rt::call(app::WINDOWS, Message::new(window::TMP_GET, [bytes.len() as u64, 0, 0, 0]), None).ok()?;
+        let words = answer.message.words;
+        let (now, len) = ((words[0] >> 32) as u32, (words[0] & 0xffff_ffff) as usize);
+        // Changed under the read: start again from the top.
+        if version.is_some_and(|version| version != now) || len > window::TMP_MOST {
+            bytes.clear();
+            version = None;
+            continue;
+        }
+        version = Some(now);
+        let want = (len - bytes.len().min(len)).min(24);
+        let part: alloc::vec::Vec<u8> = words[1..].iter().flat_map(|word| word.to_le_bytes()).collect();
+        bytes.extend_from_slice(&part[..want]);
+        if bytes.len() >= len {
+            return Some((now, bytes));
+        }
+    }
+}
+
+/// Make `bytes` the new `/tmp` if it is still at `version`: the new
+/// version, `Err(true)` if it changed meanwhile, `Err(false)` if refused.
+pub fn tmp_store(version: u32, bytes: &[u8]) -> core::result::Result<u32, bool> {
+    if bytes.len() > window::TMP_MOST {
+        return Err(false);
+    }
+    let mut offset = 0;
+    loop {
+        let part = &bytes[offset..(offset + 24).min(bytes.len())];
+        let mut padded = [0u8; 24];
+        padded[..part.len()].copy_from_slice(part);
+        let word = |at: usize| u64::from_le_bytes(padded[at..at + 8].try_into().unwrap_or([0; 8]));
+        let words = [offset as u64 | (part.len() as u64) << 32, word(0), word(8), word(16)];
+        let taken = corrode_rt::call(app::WINDOWS, Message::new(window::TMP_PUT, words), None)
+            .is_ok_and(|answer| answer.message.words[0] == 1);
+        if !taken {
+            return Err(false);
+        }
+        offset += part.len();
+        if offset >= bytes.len() {
+            break;
+        }
+    }
+    let answer = corrode_rt::call(
+        app::WINDOWS,
+        Message::new(window::TMP_COMMIT, [version as u64, bytes.len() as u64, 0, 0]),
+        None,
+    )
+    .map_err(|_| false)?;
+    match answer.message.words {
+        [1, now, ..] => Ok(now as u32),
+        [_, now, ..] if now as u32 != version => Err(true),
+        _ => Err(false),
+    }
+}
+
+/// One open window, as the desktop menu lists them.
+pub struct OpenWindow {
+    pub id: u64,
+    /// Its title as the person sees it: "Terminal 2 - /etc".
+    pub caption: alloc::string::String,
+    /// The one in front.
+    pub front: bool,
+    pub minimized: bool,
+    /// Its dock tile's colour, 0xRRGGBB.
+    pub color: u32,
+}
+
+/// Every open window, in the order Alt+Tab shows them, as they were when
+/// the desktop menu was opened. Up to 16.
+pub fn open_windows() -> alloc::vec::Vec<OpenWindow> {
+    let ask = |which: usize, part: u64| {
+        corrode_rt::call(app::SHELL, Message::new(window::WINDOWS, [which as u64, part, 0, 0]), None)
+            .map(|answer| answer.message.words)
+    };
+    let mut found = alloc::vec::Vec::new();
+    for which in 0..16 {
+        let Ok(head) = ask(which, 0) else { break };
+        if which as u64 >= head[0] {
+            break;
+        }
+        let Ok(text) = ask(which, 1) else { break };
+        found.push(OpenWindow {
+            id: head[1],
+            caption: text
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .take_while(|byte| *byte != 0)
+                .map(|byte| byte as char)
+                .collect(),
+            front: head[2] & window::LISTED_FRONT != 0,
+            minimized: head[2] & window::LISTED_MINIMIZED != 0,
+            color: (head[2] >> 8) as u32 & 0xff_ffff,
+        });
+    }
+    found
+}
+
+/// Bring window `id`, one [`open_windows`] listed, to the front.
+pub fn raise_window(id: u64) -> bool {
+    corrode_rt::call(app::SHELL, Message::new(window::RAISE_WINDOW, [id, 0, 0, 0]), None)
+        .is_ok_and(|answer| answer.message.words[0] == 1)
 }
 
 /// Forget the recent notifications.
