@@ -259,6 +259,19 @@ pub fn raise_titled(title: u64, which: usize) -> bool {
     true
 }
 
+/// Ask the painter to bring window `index` forward. Whether it is one
+/// that can be: open, and not docked.
+pub fn raise(index: usize) -> bool {
+    let live = without_interrupts(|| TABLE.lock().get(index).map(|window| (window.docked, window.owner)));
+    match live {
+        Some((false, owner)) if task::state_of(owner) != Some(State::Finished) => {
+            without_interrupts(|| RAISED.lock().push(index));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Windows to bring forward, for the painter.
 pub fn take_raised() -> Vec<usize> {
     without_interrupts(|| core::mem::take(&mut *RAISED.lock()))
