@@ -46,6 +46,19 @@ fi
 
 CMD="${1:-}"
 
+if [ "$CMD" = "venus" ]; then
+    exec "$PROJECT_DIR/scripts/run-venus.sh" run
+fi
+if [ "$CMD" = "venus-test" ]; then
+    exec "$PROJECT_DIR/scripts/run-venus.sh" test
+fi
+if [ "${GPU:-}" = "venus" ]; then
+    case "$CMD" in
+        run|run-gui|try) exec "$PROJECT_DIR/scripts/run-venus.sh" run ;;
+        boot-test) exec "$PROJECT_DIR/scripts/run-venus.sh" test ;;
+    esac
+fi
+
 # `-j N` is the runner's, not make's: it means N boot tests at once, each with
 # the guest CPUS and MEM it always had. Turned into JOBS before make sees it.
 if [ "$CMD" = "test-all" ] || [ "$CMD" = "test-quick" ]; then

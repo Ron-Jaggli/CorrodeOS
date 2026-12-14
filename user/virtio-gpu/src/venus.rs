@@ -96,7 +96,7 @@ impl HostMemAlloc {
     }
 }
 
-struct VenusRing {
+pub(crate) struct VenusRing {
     base: *mut u8,
     layout: RingLayout,
     tail: u32,
@@ -159,7 +159,7 @@ impl VenusRing {
         Err(Error::Invalid)
     }
 
-    fn submit_bytes(&mut self, dev: &mut Device, bytes: &[u8]) -> Result<u32, Error> {
+    pub(crate) fn submit_bytes(&mut self, dev: &mut Device, bytes: &[u8]) -> Result<u32, Error> {
         if bytes.is_empty() {
             return Ok(self.tail);
         }
@@ -194,7 +194,7 @@ impl VenusRing {
         Ok(target)
     }
 
-    fn wait_target(&mut self, dev: &mut Device, target: u32) -> Result<(), Error> {
+    pub(crate) fn wait_target(&mut self, dev: &mut Device, target: u32) -> Result<(), Error> {
         for iter in 0..5_000_000u32 {
             let head = self.head();
             if (head.wrapping_sub(target) as i32) >= 0 {
@@ -229,7 +229,7 @@ impl VenusRing {
         Ok(())
     }
 
-    fn call_sync<F, T>(&mut self, dev: &mut Device, cmd_bytes: &[u8], decode: F) -> Result<T, Error>
+    pub(crate) fn call_sync<F, T>(&mut self, dev: &mut Device, cmd_bytes: &[u8], decode: F) -> Result<T, Error>
     where
         F: FnOnce(&mut CsDecoder<'_>) -> Result<T, corrode_venus::cs::DecodeError>,
     {
@@ -246,7 +246,13 @@ impl VenusRing {
         };
         let mut dec = CsDecoder::new(reply_slice);
         let val = decode(&mut dec).map_err(|e| {
-            println!("venus      : reply decode error: {:?}", e);
+            let w0 = u32::from_le_bytes([reply_slice[0], reply_slice[1], reply_slice[2], reply_slice[3]]);
+            let w1 = u32::from_le_bytes([reply_slice[4], reply_slice[5], reply_slice[6], reply_slice[7]]);
+            let w2 = u32::from_le_bytes([reply_slice[8], reply_slice[9], reply_slice[10], reply_slice[11]]);
+            println!(
+                "venus      : reply decode error at cursor={}: {:?} (words={:#x}, {:#x}, {:#x})",
+                self.reply_cursor, e, w0, w1, w2
+            );
             Error::Refused
         })?;
         self.reply_cursor += dec.position();
@@ -384,27 +390,27 @@ struct ClientCtx {
 
 pub(crate) struct VenusServer {
     hostmem: HostMemAlloc,
-    ring: VenusRing,
+    pub(crate) ring: VenusRing,
     next_res_id: u32,
     next_vk_id: u64,
-    vk_device: u64,
-    vk_queue: u64,
-    queue_family: u32,
+    pub(crate) vk_device: u64,
+    pub(crate) vk_queue: u64,
+    pub(crate) queue_family: u32,
     mem_props: PhysicalDeviceMemoryProperties,
     phys_props: PhysicalDeviceProperties,
-    default_sampler: u64,
+    pub(crate) default_sampler: u64,
     adapter_caps: AdapterCaps,
     ctxs: [Option<ClientCtx>; gpu::MAX_CTXS],
 }
 
 impl VenusServer {
-    fn alloc_vk_id(&mut self) -> u64 {
+    pub(crate) fn alloc_vk_id(&mut self) -> u64 {
         let id = self.next_vk_id;
         self.next_vk_id += 1;
         id
     }
 
-    fn alloc_res_id(&mut self) -> u32 {
+    pub(crate) fn alloc_res_id(&mut self) -> u32 {
         let id = self.next_res_id;
         self.next_res_id += 1;
         id
@@ -994,7 +1000,7 @@ impl VenusServer {
         })
     }
 
-    fn wait_fence_loop(
+    pub(crate) fn wait_fence_loop(
         ring: &mut VenusRing,
         dev: &mut Device,
         vk_device: u64,
@@ -1139,7 +1145,107 @@ impl VenusServer {
         }
     }
 
-    fn alloc_ctx_memory(&mut self, dev: &mut Device, reqs: vk::MemoryRequirements, preferred: u32) -> Result<(u64, u64), u64> {
+    pub(crate) fn create_host_buffer(
+        &mut self,
+        dev: &mut Device,
+        size: usize,
+        usage: u32,
+    ) -> Result<(u64, u64, *mut u8, u64), u64> {
+        let buf_id = self.alloc_vk_id();
+        let mem_id = self.alloc_vk_id();
+        let mut enc = CsEncoder::with_capacity(256);
+        commands::encode_create_buffer(&mut enc, self.vk_device, size as u64, usage, buf_id, true);
+        self.ring
+            .call_sync(dev, enc.as_slice(), |d| {
+                commands::decode_create_handle_reply(d, vk::cmd::CREATE_BUFFER)
+            })
+            .map_err(|_| gpu3d::status::NO_MEMORY)?;
+
+        enc.clear();
+        commands::encode_get_buffer_memory_requirements(&mut enc, self.vk_device, buf_id);
+        let reqs = self
+            .ring
+            .call_sync(dev, enc.as_slice(), |d| {
+                commands::decode_memory_requirements_reply(
+                    d,
+                    vk::cmd::GET_BUFFER_MEMORY_REQUIREMENTS,
+                )
+            })
+            .map_err(|_| gpu3d::status::DEVICE_LOST)?;
+
+        let host_flags = vk::memory_property::HOST_VISIBLE | vk::memory_property::HOST_COHERENT;
+        let mem_type = self
+            .mem_props
+            .find_memory_type(reqs.memory_type_bits, host_flags)
+            .ok_or(gpu3d::status::NO_MEMORY)?;
+        let alloc_size = reqs.size.max(size as u64).div_ceil(PAGE as u64) * PAGE as u64;
+
+        enc.clear();
+        commands::encode_allocate_memory(
+            &mut enc,
+            self.vk_device,
+            alloc_size,
+            mem_type,
+            Some(vk::external_memory::OPAQUE_FD | vk::external_memory::DMA_BUF),
+            mem_id,
+            true,
+        );
+        if self
+            .ring
+            .call_sync(dev, enc.as_slice(), |d| {
+                commands::decode_create_handle_reply(d, vk::cmd::ALLOCATE_MEMORY)
+            })
+            .is_err()
+        {
+            enc.clear();
+            commands::encode_allocate_memory(
+                &mut enc,
+                self.vk_device,
+                alloc_size,
+                mem_type,
+                Some(vk::external_memory::OPAQUE_FD),
+                mem_id,
+                true,
+            );
+            self.ring
+                .call_sync(dev, enc.as_slice(), |d| {
+                    commands::decode_create_handle_reply(d, vk::cmd::ALLOCATE_MEMORY)
+                })
+                .map_err(|_| gpu3d::status::NO_MEMORY)?;
+        }
+
+        enc.clear();
+        commands::encode_bind_buffer_memory(&mut enc, self.vk_device, buf_id, mem_id, 0, true);
+        self.ring
+            .call_sync(dev, enc.as_slice(), |d| {
+                commands::decode_result_reply(d, vk::cmd::BIND_BUFFER_MEMORY)
+            })
+            .map_err(|_| gpu3d::status::DEVICE_LOST)?;
+
+        let res_id = self.alloc_res_id();
+        let off = self.hostmem.alloc(alloc_size).ok_or(gpu3d::status::NO_MEMORY)?;
+        let len = vcmd::resource_create_blob(
+            dev.request(0),
+            VENUS_CTX_ID,
+            res_id,
+            vcmd::BLOB_MEM_HOST3D,
+            vcmd::BLOB_FLAG_USE_MAPPABLE,
+            0,
+            mem_id,
+            alloc_size,
+        );
+        if dev.one(len, &[], vcmd::HEADER_LEN).is_err()
+            || ctx_attach_resource(dev, VENUS_CTX_ID, res_id).is_err()
+            || resource_map_blob(dev, res_id, off).is_err()
+        {
+            self.hostmem.free(off, alloc_size);
+            return Err(gpu3d::status::NO_MEMORY);
+        }
+
+        Ok((buf_id, mem_id, self.hostmem.ptr(off), alloc_size))
+    }
+
+    pub(crate) fn alloc_ctx_memory(&mut self, dev: &mut Device, reqs: vk::MemoryRequirements, preferred: u32) -> Result<(u64, u64), u64> {
         let mem_type = self
             .mem_props
             .find_memory_type(reqs.memory_type_bits, preferred)

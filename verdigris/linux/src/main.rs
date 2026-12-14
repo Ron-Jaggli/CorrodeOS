@@ -43,6 +43,8 @@ mod stdio;
 mod sys;
 mod translate;
 mod user;
+mod winextra;
+mod winhttp;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

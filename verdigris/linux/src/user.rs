@@ -512,19 +512,32 @@ unsafe fn create_window(
         set_last_error(ERROR_CANNOT_FIND_WND_CLASS);
         return 0;
     };
-    if style & WS_CHILD != 0 || parent != 0 {
-        set_last_error(ERROR_CALL_NOT_IMPLEMENTED);
-        return 0;
-    }
-    let (width, height) = (
-        if width == CW_USEDEFAULT || width <= 0 { 640 } else { width },
-        if height == CW_USEDEFAULT || height <= 0 { 400 } else { height },
-    );
+    let is_child = style & WS_CHILD != 0 || parent != 0;
+    let (width, height) = if is_child {
+        (
+            if width == CW_USEDEFAULT || width <= 0 { 1 } else { width },
+            if height == CW_USEDEFAULT || height <= 0 { 1 } else { height },
+        )
+    } else {
+        (
+            if width == CW_USEDEFAULT || width <= 0 { 640 } else { width },
+            if height == CW_USEDEFAULT || height <= 0 { 400 } else { height },
+        )
+    };
     let hwnd = {
         let mut g = gui_lock();
-        let Some(class_idx) = g.classes.iter().position(|c| c.name.eq_ignore_ascii_case(&class_name)) else {
-            set_last_error(ERROR_CANNOT_FIND_WND_CLASS);
-            return 0;
+        let class_idx = if let Some(idx) = g.classes.iter().position(|c| c.name.eq_ignore_ascii_case(&class_name)) {
+            idx
+        } else {
+            let idx = g.classes.len();
+            g.classes.push(Class {
+                name: class_name.clone(),
+                proc: def_window_proc_w as *const () as usize,
+                style: 0,
+                background: 0,
+                window_extra: 64,
+            });
+            idx
         };
         let Some(index) = g.windows.iter().position(Option::is_none) else {
             set_last_error(ERROR_NOT_ENOUGH_MEMORY);
@@ -581,7 +594,7 @@ unsafe fn create_window(
     if gui_lock().win(hwnd).is_some() {
         send(hwnd, WM_SIZE, 0, pack(width, height));
     }
-    if style & WS_VISIBLE != 0 {
+    if style & WS_VISIBLE != 0 && !is_child {
         show(hwnd, 5);
     }
     hwnd
@@ -662,13 +675,21 @@ pub unsafe extern "win64" fn create_window_ex_a(
 }
 
 fn show(hwnd: Hwnd, command: i32) -> Bool {
-    let was = {
+    let (was, is_child) = {
         let mut g = gui_lock();
         let Some(w) = g.win(hwnd) else {
             return no_window();
         };
-        w.shown
+        let child = w.style & WS_CHILD != 0;
+        let prev = w.shown;
+        if child {
+            w.shown = command != 0;
+        }
+        (prev, child)
     };
+    if is_child {
+        return was as Bool;
+    }
     if command == 0 {
         let disp_id = {
             let mut g = gui_lock();
@@ -2637,4 +2658,203 @@ pub extern "win64" fn change_window_message_filter_ex(
     _change: usize,
 ) -> Bool {
     1
+}
+
+pub extern "win64" fn get_dlg_item(_parent: Hwnd, id: i32) -> Hwnd {
+    let g = gui_lock();
+    for (idx, slot) in g.windows.iter().enumerate() {
+        if let Some(w) = slot {
+            if w.id == id as isize {
+                return handle_of(idx);
+            }
+        }
+    }
+    0
+}
+
+unsafe fn skip_sz_or_ord(p: *const u16, end: *const u16) -> *const u16 {
+    if p >= end {
+        return end;
+    }
+    let first = p.read_unaligned();
+    if first == 0 {
+        p.add(1)
+    } else if first == 0xFFFF {
+        p.add(2).min(end)
+    } else {
+        let mut cur = p;
+        while cur < end && cur.read_unaligned() != 0 {
+            cur = cur.add(1);
+        }
+        cur.add(1).min(end)
+    }
+}
+
+unsafe fn align4(p: *const u16) -> *const u16 {
+    let addr = (p as usize + 3) & !3;
+    addr as *const u16
+}
+
+unsafe fn parse_dlg_template(data: *const u8, size: usize) -> (u32, u32, i32, i32, Vec<(i32, i32, i32, i32, u32, isize)>) {
+    if data.is_null() || size < 18 {
+        return (0x10CF_0000, 0, 800, 600, Vec::new());
+    }
+    let end = data.add(size) as *const u16;
+    let is_ex = (data.add(2) as *const u16).read_unaligned() == 0xFFFF;
+    let (style, ex_style, count, cx, cy, mut cur): (u32, u32, usize, i32, i32, *const u16) = if is_ex && size >= 26 {
+        let ex = (data.add(8) as *const u32).read_unaligned();
+        let st = (data.add(12) as *const u32).read_unaligned();
+        let cnt = (data.add(16) as *const u16).read_unaligned() as usize;
+        let w = (data.add(22) as *const i16).read_unaligned() as i32;
+        let h = (data.add(24) as *const i16).read_unaligned() as i32;
+        (st, ex, cnt, (w * 3 / 2).max(320), (h * 3 / 2).max(200), data.add(26) as *const u16)
+    } else {
+        let st = (data as *const u32).read_unaligned();
+        let ex = (data.add(4) as *const u32).read_unaligned();
+        let cnt = (data.add(8) as *const u16).read_unaligned() as usize;
+        let w = (data.add(14) as *const i16).read_unaligned() as i32;
+        let h = (data.add(16) as *const i16).read_unaligned() as i32;
+        (st, ex, cnt, (w * 3 / 2).max(320), (h * 3 / 2).max(200), data.add(18) as *const u16)
+    };
+    // menu, windowClass, title
+    cur = skip_sz_or_ord(cur, end);
+    cur = skip_sz_or_ord(cur, end);
+    cur = skip_sz_or_ord(cur, end);
+    // DS_SETFONT (0x40) | DS_SHELLFONT (0x48)
+    if (style & 0x40) != 0 && cur < end {
+        cur = cur.add(if is_ex { 3 } else { 1 }).min(end);
+        cur = skip_sz_or_ord(cur, end);
+    }
+    let mut items = Vec::new();
+    for _ in 0..count {
+        cur = align4(cur);
+        if is_ex {
+            if (cur as *const u8).add(24) > (end as *const u8) { break; }
+            let b = cur as *const u8;
+            let ist = (b.add(8) as *const u32).read_unaligned();
+            let ix = (b.add(12) as *const i16).read_unaligned() as i32;
+            let iy = (b.add(14) as *const i16).read_unaligned() as i32;
+            let iw = ((b.add(16) as *const i16).read_unaligned() as i32).max(1);
+            let ih = ((b.add(18) as *const i16).read_unaligned() as i32).max(1);
+            let iid = (b.add(20) as *const u32).read_unaligned() as i32 as isize;
+            items.push((ix, iy, iw, ih, ist | WS_CHILD, iid));
+            cur = b.add(24) as *const u16;
+        } else {
+            if (cur as *const u8).add(18) > (end as *const u8) { break; }
+            let b = cur as *const u8;
+            let ist = (b as *const u32).read_unaligned();
+            let ix = (b.add(8) as *const i16).read_unaligned() as i32;
+            let iy = (b.add(10) as *const i16).read_unaligned() as i32;
+            let iw = ((b.add(12) as *const i16).read_unaligned() as i32).max(1);
+            let ih = ((b.add(14) as *const i16).read_unaligned() as i32).max(1);
+            let iid = (b.add(16) as *const i16).read_unaligned() as isize;
+            items.push((ix, iy, iw, ih, ist | WS_CHILD, iid));
+            cur = b.add(18) as *const u16;
+        }
+        cur = skip_sz_or_ord(cur, end); // windowClass
+        cur = skip_sz_or_ord(cur, end); // title
+        if cur < end {
+            let extra = cur.read_unaligned() as usize;
+            cur = ((cur.add(1) as *const u8).add(extra)) as *const u16;
+        }
+    }
+    (style, ex_style, cx, cy, items)
+}
+
+pub unsafe extern "win64" fn create_dialog_param_w(
+    h_inst: usize,
+    template_name: *const u16,
+    parent: Hwnd,
+    dlg_proc: usize,
+    init_param: Lparam,
+) -> Hwnd {
+    let hrsrc = crate::winextra::find_resource_w(h_inst, template_name as usize, 5);
+    let (style, ex_style, width, height, items) = if hrsrc != 0 {
+        let sz = crate::winextra::sizeof_resource(h_inst, hrsrc) as usize;
+        let hmem = crate::winextra::load_resource(h_inst, hrsrc);
+        let ptr = crate::winextra::lock_resource(hmem);
+        unsafe { parse_dlg_template(ptr as *const u8, sz) }
+    } else {
+        (0x10CF_0000, 0, 800, 600, Vec::new())
+    };
+
+    let hwnd = {
+        let mut g = gui_lock();
+        let class_idx = if let Some(idx) = g.classes.iter().position(|c| c.name == "#32770") {
+            idx
+        } else {
+            let idx = g.classes.len();
+            g.classes.push(Class {
+                name: "#32770".into(),
+                proc: if dlg_proc != 0 { dlg_proc } else { def_window_proc_w as *const () as usize },
+                style: 0,
+                background: 0,
+                window_extra: 64,
+            });
+            idx
+        };
+        let Some(index) = g.windows.iter().position(Option::is_none) else {
+            return 0;
+        };
+        g.windows[index] = Some(Win {
+            class: class_idx,
+            proc: if dlg_proc != 0 { dlg_proc } else { def_window_proc_w as *const () as usize },
+            style,
+            ex_style,
+            title: "Warframe".into(),
+            x: 0,
+            y: 0,
+            width,
+            height,
+            display_id: None,
+            pixels: vec![0; (width as usize) * (height as usize)],
+            shown: false,
+            invalid: Rect::EMPTY,
+            erase: false,
+            user_data: 0,
+            id: 0,
+            extra: vec![0; 64],
+            enabled: true,
+            last_press: None,
+            props: HashMap::new(),
+            alpha: 255,
+        });
+        let dlg_hwnd = handle_of(index);
+        for (ix, iy, iw, ih, ist, iid) in items {
+            if let Some(cidx) = g.windows.iter().position(Option::is_none) {
+                g.windows[cidx] = Some(Win {
+                    class: class_idx,
+                    proc: def_window_proc_w as *const () as usize,
+                    style: ist,
+                    ex_style: 0,
+                    title: String::new(),
+                    x: ix,
+                    y: iy,
+                    width: iw,
+                    height: ih,
+                    display_id: None,
+                    pixels: vec![0; (iw as usize) * (ih as usize)],
+                    shown: true,
+                    invalid: Rect::EMPTY,
+                    erase: false,
+                    user_data: 0,
+                    id: iid,
+                    extra: vec![0; 64],
+                    enabled: true,
+                    last_press: None,
+                    props: HashMap::new(),
+                    alpha: 255,
+                });
+            }
+        }
+        dlg_hwnd
+    };
+
+    let _ = parent;
+    // WM_INITDIALOG = 0x0110
+    send(hwnd, 0x0110, 0, init_param);
+    if (style & WS_VISIBLE) != 0 {
+        show(hwnd, 5);
+    }
+    hwnd
 }

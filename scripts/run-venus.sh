@@ -34,17 +34,33 @@ QEMU_ARGS=(
     -smp "$CPUS"
     -enable-kvm -cpu host
     -cdrom "$ISO" -boot d
-    -net none
     -no-reboot -no-shutdown
     -device edu
     -vga none
     -device "virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M"
-    -serial stdio
 )
 
-if [ "$MODE" = "run" ]; then
-    exec qemu-system-x86_64 "${QEMU_ARGS[@]}" -display gtk,gl=on
+if [ "${USB:-0}" = "1" ]; then
+    QEMU_ARGS+=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
 fi
+
+if [ "$MODE" = "run" ]; then
+    SETTINGS_IMG="${STORE:-$PROJECT_DIR/build/settings.img}"
+    if [ ! -f "$SETTINGS_IMG" ]; then
+        mkdir -p "$(dirname "$SETTINGS_IMG")"
+        truncate -s 64K "$SETTINGS_IMG"
+    fi
+    QEMU_ARGS+=(-drive "file=$SETTINGS_IMG,format=raw,if=none,id=store" -device virtio-blk-pci,drive=store,disable-legacy=on)
+    if [ "${NET:-0}" = "1" ]; then
+        QEMU_ARGS+=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on)
+    else
+        QEMU_ARGS+=(-net none)
+    fi
+    QEMU_ARGS+=(-serial stdio -display gtk,gl=on)
+    exec qemu-system-x86_64 "${QEMU_ARGS[@]}"
+fi
+
+QEMU_ARGS+=(-net none -serial stdio)
 
 mkdir -p "$PROJECT_DIR/build"
 rm -f "$SERIAL_LOG" "$QEMU_ERR"

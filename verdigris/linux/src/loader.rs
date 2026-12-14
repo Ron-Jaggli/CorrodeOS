@@ -135,6 +135,17 @@ pub fn register_tls_module(
     Ok(idx as u32)
 }
 
+/// Clear TLS callbacks for an unloaded PE module so newly spawned threads do not
+/// jump into unmapped memory (keeps TLS slot indices stable for other modules).
+pub fn unregister_tls_module(base: u64) {
+    let mut reg = tls_registry().lock().unwrap();
+    for m in &mut reg.modules {
+        if m.base == base {
+            m.callbacks = 0;
+        }
+    }
+}
+
 fn attach_thread_tls(tid: u32, vec_addr: u64) {
     let mut reg = tls_registry().lock().unwrap();
     let mut blocks = Vec::with_capacity(reg.modules.len());
@@ -190,18 +201,27 @@ pub fn load(bytes: &[u8], program_path: &Path) -> Result<Loaded, Refusal> {
     let tls_len = pe.tls.as_ref().map_or(0, |t| t.len);
     let callbacks = pe.tls.as_ref().map_or(0, |t| t.callbacks);
 
-    let env_len = 3 * PAGE;
+    let env_len = 4 * PAGE;
     let Some(teb) = sys::map(0, env_len as usize, PROT_READ | PROT_WRITE) else {
         return Err(Refusal("out of memory".into()));
     };
     let peb = teb + 2 * PAGE;
+    let proc_params = teb + 3 * PAGE;
     SHARED_PEB.store(peb, Ordering::Relaxed);
 
     init_teb_fields(teb, peb, std::process::id());
-    // SAFETY: PEB page is mapped and writable.
+    // SAFETY: PEB and ProcessParameters pages are mapped and writable.
     unsafe {
         ((peb + 0x10) as *mut u64).write(pe.base); // ImageBaseAddress
+        ((peb + 0x20) as *mut u64).write(proc_params); // ProcessParameters
         ((peb + 0x30) as *mut u64).write(process::get_process_heap() as u64); // ProcessHeap
+        ((peb + 0x118) as *mut u32).write(10); // OSMajorVersion
+        ((peb + 0x11C) as *mut u32).write(0); // OSMinorVersion
+        ((peb + 0x120) as *mut u16).write(19045); // OSBuildNumber
+        ((peb + 0x124) as *mut u32).write(2); // OSPlatformId (VER_PLATFORM_WIN32_NT)
+        ((proc_params + 0x0) as *mut u32).write(PAGE as u32); // MaximumLength
+        ((proc_params + 0x4) as *mut u32).write(0x400); // Length
+        ((proc_params + 0x8) as *mut u32).write(1); // Flags (RTL_USER_PROC_PARAMS_NORMALIZED)
     }
 
     let stack = pe.stack_reserve.clamp(LEAST_STACK, MOST_STACK) as usize;

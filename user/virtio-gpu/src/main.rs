@@ -11,6 +11,8 @@
 
 extern crate alloc;
 
+mod compositor;
+mod compositor_shaders;
 mod venus;
 
 use corrode_render::damage::Damage;
@@ -449,6 +451,7 @@ pub(crate) struct Screen {
     pub device: Device,
     renderer: SoftwareRenderer,
     pub info: SurfaceInfo,
+    pub(crate) backing_ptr: *mut u8,
     wallpaper: Option<&'static mut [u32]>,
 }
 
@@ -560,9 +563,10 @@ fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
         pitch: pitch as u32,
         format: PixelFormat::XRGB8888,
     };
+    let backing_ptr = screen.page(0);
     // SAFETY: `screen` is mapped writable for the life of this task.
     let mut renderer =
-        unsafe { SoftwareRenderer::new(screen.page(0), info) }.map_err(|_| Error::Invalid)?;
+        unsafe { SoftwareRenderer::new(backing_ptr, info) }.map_err(|_| Error::Invalid)?;
 
     let atlas = Pages::map(gpu::ATLAS)?;
     let wanted = (gpu::ATLAS_WIDTH * gpu::ATLAS_HEIGHT) as usize;
@@ -595,6 +599,7 @@ fn open_screen(mut device: Device) -> Result<(Screen, u64), Error> {
             device,
             renderer,
             info,
+            backing_ptr,
             wallpaper,
         },
         displays,
@@ -663,6 +668,7 @@ impl Held {
 fn serve_gpu2d(
     screen: &mut Option<Screen>,
     venus: &mut Option<venus::VenusServer>,
+    compositor: &mut Option<compositor::VenusCompositor>,
     shared: &Pages,
     surfaces: &mut Held,
     message: Message,
@@ -694,7 +700,19 @@ fn serve_gpu2d(
         if opened.device.venus_offered {
             if corrode_rt::heap::init(gpu::POOL, gpu::HEAP, gpu::HEAP_PAGES).is_ok() {
                 match venus::VenusServer::init(&mut opened.device) {
-                    Ok(server) => {
+                    Ok(mut server) => {
+                        match compositor::VenusCompositor::init(
+                            &mut opened.device,
+                            &mut server,
+                            info.width,
+                            info.height,
+                        ) {
+                            Ok(comp) => *compositor = Some(comp),
+                            Err(err) => println!(
+                                "venus-comp : init failed ({}), using software compositor",
+                                err
+                            ),
+                        }
                         *venus = Some(server);
                     }
                     Err(err) => {
@@ -738,6 +756,18 @@ fn serve_gpu2d(
                 )
             }
             .map_err(|_| Error::Invalid)?;
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                if let Err(err) = comp.attach_surface(
+                    &mut screen.device,
+                    v,
+                    words[0] as u32,
+                    mapped.address.cast::<u8>(),
+                    mapped.width,
+                    mapped.height,
+                ) {
+                    println!("venus-comp : attach_surface failed ({})", err);
+                }
+            }
             let surface = words[0] as u32;
             if let Some(old) = surfaces.slots.iter().position(|slot| *slot == Some(surface)) {
                 let _ = corrode_rt::delete(gpu::SURFACES + old);
@@ -750,6 +780,9 @@ fn serve_gpu2d(
         gpu::FORGET => {
             let surface = words[0] as u32;
             screen.renderer.detach_surface(surface);
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                comp.detach_surface(v, &mut screen.device, surface);
+            }
             if let Some(held) = surfaces.slots.iter().position(|slot| *slot == Some(surface)) {
                 let _ = corrode_rt::delete(gpu::SURFACES + held);
                 surfaces.slots[held] = None;
@@ -773,7 +806,14 @@ fn serve_gpu2d(
                 let command = wire::decode(record).ok_or(Error::Invalid)?;
                 list.push(command);
             }
-            screen.renderer.submit(&list).map_err(|_| Error::Invalid)?;
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                if let Err(err) = comp.submit(&mut screen.device, v, &list) {
+                    println!("venus-comp : submit failed ({}), falling back to CPU", err);
+                    screen.renderer.submit(&list).map_err(|_| Error::Invalid)?;
+                }
+            } else {
+                screen.renderer.submit(&list).map_err(|_| Error::Invalid)?;
+            }
             Ok([0; 4])
         }
 
@@ -792,6 +832,11 @@ fn serve_gpu2d(
                 .renderer
                 .upload_mask(at, &bytes[..len])
                 .map_err(|_| Error::Invalid)?;
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                if let Err(err) = comp.upload_mask(&mut screen.device, v, at, &bytes[..len]) {
+                    println!("venus-comp : upload_mask failed ({})", err);
+                }
+            }
             Ok([0; 4])
         }
 
@@ -805,14 +850,34 @@ fn serve_gpu2d(
             {
                 *rect = wire::get_rect(raw);
             }
-            let mut damage = Damage::new();
-            for rect in &rects[..count] {
-                damage.add(*rect);
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                if let Err(err) = comp.present_to_backing(
+                    &mut screen.device,
+                    v,
+                    &rects[..count],
+                    screen.backing_ptr,
+                    screen.info.pitch,
+                ) {
+                    println!("venus-comp : present failed ({}), falling back to CPU", err);
+                    let mut damage = Damage::new();
+                    for rect in &rects[..count] {
+                        damage.add(*rect);
+                    }
+                    screen
+                        .renderer
+                        .present(&damage)
+                        .map_err(|_| Error::Invalid)?;
+                }
+            } else {
+                let mut damage = Damage::new();
+                for rect in &rects[..count] {
+                    damage.add(*rect);
+                }
+                screen
+                    .renderer
+                    .present(&damage)
+                    .map_err(|_| Error::Invalid)?;
             }
-            screen
-                .renderer
-                .present(&damage)
-                .map_err(|_| Error::Invalid)?;
             screen.present(&rects[..count])?;
             Ok([0; 4])
         }
@@ -837,6 +902,18 @@ fn serve_gpu2d(
                 )
             }
             .map_err(|_| Error::Invalid)?;
+            if let (Some(comp), Some(v)) = (compositor.as_mut(), venus.as_mut()) {
+                if let Err(err) = comp.attach_surface(
+                    &mut screen.device,
+                    v,
+                    corrode_render::software::SURFACES as u32 - 1,
+                    base.cast::<u8>(),
+                    width,
+                    height,
+                ) {
+                    println!("venus-comp : wallpaper attach failed ({})", err);
+                }
+            }
             Ok([0; 4])
         }
 
@@ -856,6 +933,7 @@ fn main() {
     };
     let mut screen = None;
     let mut venus: Option<venus::VenusServer> = None;
+    let mut compositor: Option<compositor::VenusCompositor> = None;
     let mut surfaces = Held {
         slots: [None; HELD],
     };
@@ -877,7 +955,14 @@ fn main() {
             };
             (abi::STATUS_OK, reply_words)
         } else {
-            match serve_gpu2d(&mut screen, &mut venus, &shared, &mut surfaces, msg) {
+            match serve_gpu2d(
+                &mut screen,
+                &mut venus,
+                &mut compositor,
+                &shared,
+                &mut surfaces,
+                msg,
+            ) {
                 Ok(words) => (abi::STATUS_OK, words),
                 Err(error) => (error.code(), [0; 4]),
             }

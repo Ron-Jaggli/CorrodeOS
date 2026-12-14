@@ -502,6 +502,9 @@ pub fn load_library(name: &str) -> Result<usize, u32> {
     for (base, entry, tls_callbacks) in pending_init {
         crate::loader::invoke_tls_callbacks(tls_callbacks, base, 1);
         if !invoke_dll_main(base, entry, 1) {
+            if state().lock().unwrap().trace {
+                eprintln!("[verdigris] DllMain returned FALSE for base=0x{base:x} entry=0x{entry:x}");
+            }
             return Err(ERROR_MOD_NOT_FOUND);
         }
     }
@@ -542,6 +545,58 @@ fn load_library_inner(name: &str, pending_init: &mut Vec<(u64, u64, u64)>) -> Re
         let raw_lower = raw.to_ascii_lowercase();
         let dirs = guard.search_dirs.clone();
         let mut found = None;
+        if name.contains('\\') || name.contains('/') {
+            let trimmed = name
+                .trim_start_matches("\\\\?\\")
+                .trim_start_matches("C:\\")
+                .trim_start_matches("c:\\")
+                .trim_start_matches("C:/")
+                .trim_start_matches("c:/")
+                .replace('\\', "/");
+            let rel = trimmed.trim_start_matches('/');
+            let direct_abs = PathBuf::from(&trimmed);
+            if trimmed.starts_with('/') && direct_abs.is_file() {
+                found = Some(direct_abs);
+            } else {
+                for dir in &dirs {
+                    let cand = dir.join(rel);
+                    if cand.is_file() {
+                        found = Some(cand);
+                        break;
+                    }
+                    // Case-insensitive relative walk
+                    let mut cur = dir.clone();
+                    let mut ok = true;
+                    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                        let next = cur.join(seg);
+                        if next.exists() {
+                            cur = next;
+                        } else {
+                            let seg_low = seg.to_ascii_lowercase();
+                            let matched = std::fs::read_dir(&cur)
+                                .ok()
+                                .and_then(|rd| {
+                                    rd.flatten().find(|e| {
+                                        e.file_name().to_string_lossy().to_ascii_lowercase() == seg_low
+                                    })
+                                })
+                                .map(|e| e.path());
+                            if let Some(m) = matched {
+                                cur = m;
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && cur.is_file() {
+                        found = Some(cur);
+                        break;
+                    }
+                }
+            }
+        }
+        if found.is_none() {
         for dir in &dirs {
             let direct = dir.join(raw);
             if direct.is_file() {
@@ -568,6 +623,15 @@ fn load_library_inner(name: &str, pending_init: &mut Vec<(u64, u64, u64)>) -> Re
             if let Some(p) = entry_map.get(&raw_lower).or_else(|| entry_map.get(&want)) {
                 found = Some(p.clone());
                 break;
+            }
+        }
+        }
+        if let Some(ref p) = found {
+            if let Some(parent) = p.parent() {
+                let pb = parent.to_path_buf();
+                if !guard.search_dirs.contains(&pb) {
+                    guard.search_dirs.push(pb);
+                }
             }
         }
         (found, allow_jit, trace)
@@ -742,6 +806,7 @@ pub fn free_library(handle: usize) -> bool {
         if entry != 0 {
             let _ = invoke_dll_main(base, entry, 0);
         }
+        crate::loader::unregister_tls_module(base);
         sys::unmap(base, (end - base) as usize);
     }
     true

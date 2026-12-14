@@ -1440,7 +1440,10 @@ pub extern "win64" fn wait_for_single_object(handle: isize, timeout: u32) -> u32
     }
 }
 
-pub extern "win64" fn wait_for_single_object_ex(handle: isize, timeout: u32, _alertable: i32) -> u32 {
+pub extern "win64" fn wait_for_single_object_ex(handle: isize, timeout: u32, alertable: i32) -> u32 {
+    if alertable != 0 && crate::winextra::drain_apcs() {
+        return 0x0000_00C0; // WAIT_IO_COMPLETION
+    }
     wait_for_single_object(handle, timeout)
 }
 
@@ -2138,7 +2141,10 @@ pub extern "win64" fn sleep(ms: u32) {
     std::thread::sleep(Duration::from_millis(ms as u64));
 }
 
-pub extern "win64" fn sleep_ex(ms: u32, _alertable: i32) -> u32 {
+pub extern "win64" fn sleep_ex(ms: u32, alertable: i32) -> u32 {
+    if alertable != 0 && crate::winextra::drain_apcs() {
+        return 0x0000_00C0; // WAIT_IO_COMPLETION
+    }
     sleep(ms);
     0
 }

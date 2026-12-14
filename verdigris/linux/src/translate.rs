@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
-use crate::{audio, cxxrt, gdi, gfx, input, k32, libc, msvcrt, net, process, registry, shell, stdio, user};
+use crate::{audio, cxxrt, gdi, gfx, input, k32, libc, msvcrt, net, process, registry, shell, stdio, user, winextra};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
@@ -121,6 +121,7 @@ impl TranslationRegistry {
         reg.items.push(Box::new(audio::AudioTranslation));
         reg.items.push(Box::new(input::InputTranslation));
         reg.items.push(Box::new(shell::ShellTranslation));
+        reg.items.push(Box::new(winextra::WinExtraTranslation));
         reg.rebuild_index();
         reg
     }

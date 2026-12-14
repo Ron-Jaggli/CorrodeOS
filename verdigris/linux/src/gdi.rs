@@ -2038,3 +2038,103 @@ pub unsafe extern "win64" fn get_device_gamma_ramp(_hdc: Hdc, ramp: *mut u16) ->
 pub extern "win64" fn set_device_gamma_ramp(_hdc: Hdc, _ramp: *const u16) -> Bool {
     1
 }
+
+/// `GetObjectA`: fills `BITMAP`, `LOGBRUSH`, `LOGPEN`, or `LOGFONTA` from the GDI object table.
+///
+/// # Safety
+/// `out` must be null or writable for `cb` bytes.
+pub unsafe extern "win64" fn get_object_a(handle: usize, cb: i32, out: *mut u8) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let mut g = gdi_lock();
+    let Some(idx) = object_index(&g.objects, handle) else {
+        const SZ: i32 = 32;
+        if out.is_null() {
+            return SZ;
+        }
+        if cb >= SZ {
+            unsafe {
+                std::ptr::write_bytes(out, 0, SZ as usize);
+                (out.add(4) as *mut i32).write_unaligned(16);
+                (out.add(8) as *mut i32).write_unaligned(16);
+                (out.add(12) as *mut i32).write_unaligned(64);
+                (out.add(16) as *mut u16).write_unaligned(1);
+                (out.add(18) as *mut u16).write_unaligned(32);
+            }
+            return SZ;
+        }
+        return 0;
+    };
+    match &mut g.objects[idx] {
+        Object::Bitmap(bm) => {
+            const SZ: i32 = 32; // sizeof(BITMAP) on x86-64
+            if out.is_null() {
+                return SZ;
+            }
+            if cb < SZ {
+                return 0;
+            }
+            unsafe {
+                std::ptr::write_bytes(out, 0, SZ as usize);
+                (out.add(0) as *mut i32).write_unaligned(0); // bmType
+                (out.add(4) as *mut i32).write_unaligned(bm.width);
+                (out.add(8) as *mut i32).write_unaligned(bm.height);
+                (out.add(12) as *mut i32).write_unaligned(bm.width * 4); // bmWidthBytes
+                (out.add(16) as *mut u16).write_unaligned(1); // bmPlanes
+                (out.add(18) as *mut u16).write_unaligned(32); // bmBitsPixel
+                (out.add(24) as *mut *mut u32).write_unaligned(bm.bits.as_mut_ptr());
+            }
+            SZ
+        }
+        Object::Brush { color, null } => {
+            const SZ: i32 = 16; // sizeof(LOGBRUSH) on x86-64
+            if out.is_null() {
+                return SZ;
+            }
+            if cb < SZ {
+                return 0;
+            }
+            unsafe {
+                std::ptr::write_bytes(out, 0, SZ as usize);
+                (out.add(0) as *mut u32).write_unaligned(if *null { 1 } else { 0 });
+                (out.add(4) as *mut u32).write_unaligned(*color);
+            }
+            SZ
+        }
+        Object::Pen { color, width, null } => {
+            const SZ: i32 = 16; // sizeof(LOGPEN)
+            if out.is_null() {
+                return SZ;
+            }
+            if cb < SZ {
+                return 0;
+            }
+            unsafe {
+                std::ptr::write_bytes(out, 0, SZ as usize);
+                (out.add(0) as *mut u32).write_unaligned(if *null { 5 } else { 0 });
+                (out.add(4) as *mut i32).write_unaligned(*width);
+                (out.add(12) as *mut u32).write_unaligned(*color);
+            }
+            SZ
+        }
+        Object::Font { px, bold } => {
+            const SZ: i32 = 60; // sizeof(LOGFONTA)
+            if out.is_null() {
+                return SZ;
+            }
+            if cb < SZ {
+                return 0;
+            }
+            unsafe {
+                std::ptr::write_bytes(out, 0, SZ as usize);
+                (out.add(0) as *mut i32).write_unaligned(-(*px as i32));
+                (out.add(16) as *mut i32).write_unaligned(if *bold { 700 } else { 400 });
+                let face = b"Segoe UI\0";
+                std::ptr::copy_nonoverlapping(face.as_ptr(), out.add(28), face.len());
+            }
+            SZ
+        }
+        Object::Free => 0,
+    }
+}

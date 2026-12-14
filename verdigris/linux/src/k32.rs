@@ -440,7 +440,7 @@ pub unsafe extern "win64" fn read_file(
     buffer: *mut u8,
     len: u32,
     read: *mut u32,
-    _overlapped: *mut (),
+    overlapped: *mut (),
 ) -> i32 {
     if !read.is_null() {
         // SAFETY: caller's promise.
@@ -452,7 +452,26 @@ pub unsafe extern "win64" fn read_file(
         // SAFETY: caller's promise.
         unsafe { std::slice::from_raw_parts_mut(buffer, len as usize) }
     };
-    match read_handle(handle, into) {
+    let res = if !overlapped.is_null() {
+        let ov = overlapped as *mut u8;
+        let lo = unsafe { (ov.add(16) as *const u32).read_unaligned() } as u64;
+        let hi = unsafe { (ov.add(20) as *const u32).read_unaligned() } as u64;
+        let r = pread_handle(handle, lo | (hi << 32), into);
+        if let Ok(got) = r {
+            unsafe {
+                (ov.add(0) as *mut usize).write_unaligned(0);
+                (ov.add(8) as *mut usize).write_unaligned(got);
+                let hev = (ov.add(24) as *const isize).read_unaligned();
+                if hev != 0 && hev != -1 {
+                    crate::process::set_event(hev);
+                }
+            }
+        }
+        r
+    } else {
+        read_handle(handle, into)
+    };
+    match res {
         Ok(got) => {
             if !read.is_null() {
                 // SAFETY: caller's promise.
@@ -2247,4 +2266,54 @@ pub extern "win64" fn create_hard_link_w(
     _sec: usize,
 ) -> i32 {
     fail(5, 0) // ERROR_ACCESS_DENIED
+}
+
+/// Positional read (`pread`) on a Win32 file handle without mutating the seek pointer.
+pub fn pread_handle(handle: isize, offset: u64, into: &mut [u8]) -> Result<usize, u32> {
+    use std::os::unix::fs::FileExt;
+    match get_object(handle) {
+        Some(Object::File(f)) => {
+            let file = f.lock().unwrap();
+            let mut total = 0usize;
+            while total < into.len() {
+                match file.read_at(&mut into[total..], offset + total as u64) {
+                    Ok(0) => break,
+                    Ok(n) => total += n,
+                    Err(e) => {
+                        if total > 0 {
+                            break;
+                        }
+                        return Err(e.raw_os_error().unwrap_or(5) as u32);
+                    }
+                }
+            }
+            Ok(total)
+        }
+        _ => Err(ERROR_INVALID_HANDLE),
+    }
+}
+
+/// Positional write (`pwrite`) on a Win32 file handle without mutating the seek pointer.
+pub fn pwrite_handle(handle: isize, offset: u64, bytes: &[u8]) -> Result<usize, u32> {
+    use std::os::unix::fs::FileExt;
+    match get_object(handle) {
+        Some(Object::File(f)) => {
+            let file = f.lock().unwrap();
+            let mut total = 0usize;
+            while total < bytes.len() {
+                match file.write_at(&bytes[total..], offset + total as u64) {
+                    Ok(0) => break,
+                    Ok(n) => total += n,
+                    Err(e) => {
+                        if total > 0 {
+                            break;
+                        }
+                        return Err(e.raw_os_error().unwrap_or(5) as u32);
+                    }
+                }
+            }
+            Ok(total)
+        }
+        _ => Err(ERROR_INVALID_HANDLE),
+    }
 }
