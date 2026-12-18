@@ -8,3 +8,4 @@ ref-ogkm/
 /scripts/__pycache__/
 /.delta/worktrees/
 /verdigris/linux/target
+/verdigris/linux/vkd3d-proton.cache
